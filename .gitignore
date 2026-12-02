@@ -1,0 +1,31 @@
+.devswarm-temp/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Virtual environments
+.venv/
+venv/
+
+# Python caches and build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+
+# Test, lint, and type-check caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated evaluation outputs and logs (keep results/ and results/published/ tracked)
+results/*
+!results/.gitkeep
+!results/published/
+!results/published/**

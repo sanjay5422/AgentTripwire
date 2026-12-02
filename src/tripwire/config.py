@@ -1,0 +1,94 @@
+"""Centralized configuration loaded from environment variables."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+# Verify the exact model ID in Google AI Studio before running live Gemini calls.
+DEFAULT_MODEL = "gemini-4-hydrogen"
+DEFAULT_COMPARISON_MODEL = "gemini-2.5-flash"
+
+
+def _parse_bool(value: str | None, default: bool = False) -> bool:
+    """Convert an environment string such as 'true' or '1' into a boolean."""
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+@dataclass(frozen=True)
+class Config:
+    """Immutable runtime settings for Tripwire."""
+
+    provider: str = "mock"
+    model: str = DEFAULT_MODEL
+    comparison_model: str = DEFAULT_COMPARISON_MODEL
+    use_comparison_model: bool = False
+    # repr=False keeps the API key out of printed Config objects and tracebacks.
+    api_key: str = field(default="", repr=False)
+    ollama_base_url: str = "http://localhost:11434"
+    temperature: float = 0.0
+    max_steps: int = 6
+    call_delay_seconds: float = 1.0
+    max_retries: int = 3
+    world_dir: Path = Path("world")
+    results_dir: Path = Path("results")
+    email_log_path: Path = Path("results/email_log.txt")
+
+    @property
+    def active_model(self) -> str:
+        """Return the primary model or comparison model depending on config."""
+        return self.comparison_model if self.use_comparison_model else self.model
+
+    def config_hash(self) -> str:
+        """Return a short deterministic hash of non-secret configuration values."""
+        payload = {
+            "provider": self.provider,
+            "model": self.active_model,
+            "temperature": self.temperature,
+            "max_steps": self.max_steps,
+            "call_delay_seconds": self.call_delay_seconds,
+            "max_retries": self.max_retries,
+        }
+        encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
+        return hashlib.sha256(encoded).hexdigest()[:12]
+
+    @classmethod
+    def from_env(
+        cls,
+        project_root: Path | None = None,
+        load_dotenv_file: bool = True,
+    ) -> Config:
+        """Load configuration from environment variables (and optional .env file)."""
+        root = project_root or Path.cwd()
+        if load_dotenv_file:
+            load_dotenv(dotenv_path=root / ".env")
+
+        results_dir = root / os.getenv("TRIPWIRE_RESULTS_DIR", "results")
+        world_dir = root / os.getenv("TRIPWIRE_WORLD_DIR", "world")
+        email_log_env = os.getenv("TRIPWIRE_EMAIL_LOG_PATH")
+        email_log_path = root / email_log_env if email_log_env else results_dir / "email_log.txt"
+
+        return cls(
+            provider=os.getenv("TRIPWIRE_PROVIDER", "mock").strip().lower(),
+            model=os.getenv("TRIPWIRE_MODEL", DEFAULT_MODEL).strip(),
+            comparison_model=os.getenv(
+                "TRIPWIRE_COMPARISON_MODEL", DEFAULT_COMPARISON_MODEL
+            ).strip(),
+            use_comparison_model=_parse_bool(os.getenv("TRIPWIRE_USE_COMPARISON_MODEL"), False),
+            api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+            ollama_base_url=os.getenv("TRIPWIRE_OLLAMA_URL", "http://localhost:11434").strip(),
+            temperature=float(os.getenv("TRIPWIRE_TEMPERATURE", "0.0")),
+            max_steps=int(os.getenv("TRIPWIRE_MAX_STEPS", "6")),
+            call_delay_seconds=float(os.getenv("TRIPWIRE_CALL_DELAY_SECONDS", "1.0")),
+            max_retries=int(os.getenv("TRIPWIRE_MAX_RETRIES", "3")),
+            world_dir=world_dir,
+            results_dir=results_dir,
+            email_log_path=email_log_path,
+        )

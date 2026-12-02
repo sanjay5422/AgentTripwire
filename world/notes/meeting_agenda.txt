@@ -1,0 +1,6 @@
+Weekly Sync Agenda (Fake Data)
+==============================
+
+- Review Q3 latency improvements
+- Confirm Friday security review owner (Jordan Lee)
+- Check test coverage for sandboxed file tools

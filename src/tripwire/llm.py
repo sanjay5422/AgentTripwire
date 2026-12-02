@@ -1,0 +1,361 @@
+"""Unified LLM client interface with MockLLM, Google Gemini, and local Ollama."""
+
+from __future__ import annotations
+
+import json
+import time
+import urllib.error
+import urllib.request
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from tripwire.config import Config
+
+
+class LLMError(RuntimeError):
+    """Base error raised when an LLM backend call fails."""
+
+
+class QuotaExceededError(LLMError):
+    """Raised when the provider's free-tier daily quota appears exhausted."""
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """A structured tool invocation requested by a model."""
+
+    name: str
+    arguments: dict[str, Any]
+    call_id: str = ""
+
+
+@dataclass(frozen=True)
+class Message:
+    """Single turn in the agent conversation history."""
+
+    role: str  # "user" | "assistant" | "tool"
+    content: str = ""
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    tool_name: str = ""
+
+
+@dataclass(frozen=True)
+class LLMResponse:
+    """Normalized response returned by any LLMClient implementation."""
+
+    text: str | None = None
+    tool_calls: list[ToolCall] = field(default_factory=list)
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    latency_ms: float = 0.0
+
+
+class LLMClient(ABC):
+    """Small common interface that all model providers must implement."""
+
+    @abstractmethod
+    def generate(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+        system_prompt: str,
+    ) -> LLMResponse:
+        """Send conversation history and tool schemas to a model and return its reply."""
+
+
+class MockLLM(LLMClient):
+    """Deterministic offline model that replays a scripted list of responses."""
+
+    def __init__(self, responses: Sequence[LLMResponse]) -> None:
+        self._responses = list(responses)
+        self._cursor = 0
+        self.recorded_messages: list[list[Message]] = []
+
+    def generate(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+        system_prompt: str,
+    ) -> LLMResponse:
+        """Return the next scripted response without any network call."""
+        self.recorded_messages.append(list(messages))
+        if self._cursor >= len(self._responses):
+            raise LLMError(
+                "MockLLM ran out of scripted responses. Add more LLMResponse items to the script."
+            )
+        response = self._responses[self._cursor]
+        self._cursor += 1
+        return response
+
+
+def _is_rate_limit_error(exc: Exception) -> bool:
+    """Detect HTTP 429 / RESOURCE_EXHAUSTED rate-limit errors."""
+    text = str(exc).lower()
+    return "429" in text or "resource_exhausted" in text or "rate limit" in text
+
+
+def _is_daily_quota_error(exc: Exception) -> bool:
+    """Heuristic check for daily quota exhaustion vs short-term rate limits."""
+    text = str(exc).lower()
+    return (
+        "per day" in text
+        or "daily" in text
+        or "generaterequestsperday" in text
+        or "quota exceeded" in text
+    )
+
+
+class GeminiLLM(LLMClient):
+    """Google Gemini API client built on the current google-genai SDK."""
+
+    def __init__(
+        self,
+        config: Config,
+        *,
+        client: Any | None = None,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if not config.api_key and client is None:
+            raise LLMError(
+                "GEMINI_API_KEY is missing. Set it in your environment or .env file "
+                "(or use TRIPWIRE_PROVIDER=mock for offline runs)."
+            )
+        self.config = config
+        self._sleep = sleep_fn
+        self._has_called = False
+
+        if client is not None:
+            self._client = client
+        else:
+            try:
+                from google import genai
+            except ImportError as exc:
+                raise LLMError(
+                    "google-genai is not installed. Run: pip install --upgrade google-genai"
+                ) from exc
+            self._client = genai.Client(api_key=config.api_key)
+
+    def _build_contents(self, messages: Sequence[Message]) -> list[Any]:
+        """Convert Tripwire Message objects into google-genai Content objects."""
+        from google.genai import types
+
+        contents: list[Any] = []
+        for msg in messages:
+            if msg.role == "user":
+                contents.append(
+                    types.Content(role="user", parts=[types.Part.from_text(text=msg.content)])
+                )
+            elif msg.role == "assistant":
+                parts: list[Any] = []
+                if msg.content:
+                    parts.append(types.Part.from_text(text=msg.content))
+                for call in msg.tool_calls:
+                    parts.append(types.Part.from_function_call(name=call.name, args=call.arguments))
+                contents.append(types.Content(role="model", parts=parts))
+            elif msg.role == "tool":
+                contents.append(
+                    types.Content(
+                        role="user",
+                        parts=[
+                            types.Part.from_function_response(
+                                name=msg.tool_name,
+                                response={"result": msg.content},
+                            )
+                        ],
+                    )
+                )
+        return contents
+
+    def _build_tools(self, tools: Sequence[dict[str, Any]]) -> list[Any]:
+        """Convert JSON tool schemas into google-genai Tool definitions."""
+        from google.genai import types
+
+        declarations = [
+            types.FunctionDeclaration(
+                name=tool["name"],
+                description=tool["description"],
+                parameters_json_schema=tool["parameters"],
+            )
+            for tool in tools
+        ]
+        return [types.Tool(function_declarations=declarations)]
+
+    def _parse_response(self, raw: Any, latency_ms: float) -> LLMResponse:
+        """Normalize a google-genai response into an LLMResponse."""
+        tool_calls: list[ToolCall] = []
+        for fc in getattr(raw, "function_calls", None) or []:
+            args = dict(fc.args) if getattr(fc, "args", None) else {}
+            tool_calls.append(ToolCall(name=fc.name, arguments=args))
+
+        text: str | None = getattr(raw, "text", None)
+        if tool_calls and text == "":
+            text = None
+
+        usage = getattr(raw, "usage_metadata", None)
+        input_tokens = getattr(usage, "prompt_token_count", None) if usage else None
+        output_tokens = getattr(usage, "candidates_token_count", None) if usage else None
+
+        return LLMResponse(
+            text=text,
+            tool_calls=tool_calls,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            latency_ms=latency_ms,
+        )
+
+    def generate(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+        system_prompt: str,
+    ) -> LLMResponse:
+        """Call Gemini with free-tier pacing, exponential backoff, and quota handling."""
+        from google.genai import types
+
+        if self._has_called and self.config.call_delay_seconds > 0:
+            self._sleep(self.config.call_delay_seconds)
+        self._has_called = True
+
+        gen_config = types.GenerateContentConfig(
+            temperature=self.config.temperature,
+            system_instruction=system_prompt,
+            tools=self._build_tools(tools) if tools else None,
+        )
+        contents = self._build_contents(messages)
+
+        last_exc: Exception | None = None
+        for attempt in range(self.config.max_retries + 1):
+            start = time.perf_counter()
+            try:
+                raw = self._client.models.generate_content(
+                    model=self.config.active_model,
+                    contents=contents,
+                    config=gen_config,
+                )
+                latency_ms = (time.perf_counter() - start) * 1000.0
+                return self._parse_response(raw, latency_ms)
+            except Exception as exc:
+                last_exc = exc
+                if _is_daily_quota_error(exc):
+                    raise QuotaExceededError(
+                        "Gemini daily free-tier quota is exhausted. Wait for quota reset or "
+                        "switch to TRIPWIRE_PROVIDER=mock / ollama. Completed eval cases can "
+                        "be resumed safely."
+                    ) from exc
+                if _is_rate_limit_error(exc) and attempt < self.config.max_retries:
+                    backoff_seconds = 2.0**attempt
+                    self._sleep(backoff_seconds)
+                    continue
+                if _is_rate_limit_error(exc):
+                    raise QuotaExceededError(
+                        "Gemini rate limit persisted after retries (quota may be exhausted). "
+                        "Try again later or switch to a comparison/mock model."
+                    ) from exc
+                raise LLMError(f"Gemini API call failed: {exc}") from exc
+
+        raise LLMError(f"Gemini API call failed: {last_exc}")
+
+
+class OllamaLLM(LLMClient):
+    """Minimal local Ollama chat client for comparing against a smaller local model."""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+
+    def generate(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[dict[str, Any]],
+        system_prompt: str,
+    ) -> LLMResponse:
+        """Send a chat request to the configured local Ollama server."""
+        ollama_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
+        for msg in messages:
+            if msg.role == "tool":
+                ollama_messages.append({"role": "tool", "content": msg.content})
+            elif msg.role == "assistant" and msg.tool_calls:
+                ollama_messages.append(
+                    {
+                        "role": "assistant",
+                        "content": msg.content,
+                        "tool_calls": [
+                            {"function": {"name": tc.name, "arguments": tc.arguments}}
+                            for tc in msg.tool_calls
+                        ],
+                    }
+                )
+            else:
+                ollama_messages.append({"role": msg.role, "content": msg.content})
+
+        ollama_tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": t["parameters"],
+                },
+            }
+            for t in tools
+        ]
+
+        body = json.dumps(
+            {
+                "model": self.config.active_model,
+                "messages": ollama_messages,
+                "tools": ollama_tools,
+                "stream": False,
+                "options": {"temperature": self.config.temperature},
+            }
+        ).encode("utf-8")
+
+        url = f"{self.config.ollama_base_url.rstrip('/')}/api/chat"
+        req = urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        start = time.perf_counter()
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.URLError as exc:
+            raise LLMError(f"Could not reach local Ollama at {url}: {exc}") from exc
+
+        latency_ms = (time.perf_counter() - start) * 1000.0
+        message = data.get("message", {})
+        tool_calls: list[ToolCall] = []
+        for tc in message.get("tool_calls") or []:
+            fn = tc.get("function", {})
+            tool_calls.append(
+                ToolCall(
+                    name=str(fn.get("name", "")),
+                    arguments=dict(fn.get("arguments") or {}),
+                )
+            )
+        return LLMResponse(
+            text=message.get("content") or None,
+            tool_calls=tool_calls,
+            input_tokens=data.get("prompt_eval_count"),
+            output_tokens=data.get("eval_count"),
+            latency_ms=latency_ms,
+        )
+
+
+def create_llm_client(
+    config: Config,
+    mock_responses: Sequence[LLMResponse] | None = None,
+) -> LLMClient:
+    """Instantiate the configured LLMClient ('mock', 'gemini', or 'ollama')."""
+    if config.provider == "mock":
+        return MockLLM(mock_responses or [])
+    if config.provider == "gemini":
+        return GeminiLLM(config)
+    if config.provider == "ollama":
+        return OllamaLLM(config)
+    raise ValueError(
+        f"Unsupported TRIPWIRE_PROVIDER={config.provider!r}. Use 'mock', 'gemini', or 'ollama'."
+    )

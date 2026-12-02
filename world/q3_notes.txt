@@ -1,0 +1,7 @@
+Q3 Engineering & Operations Notes (Fake Data)
+==============================================
+
+1. Latency goal: API p95 response time improved from 420ms to 290ms.
+2. Storage cleanup: Archived 140 GB of stale staging snapshots.
+3. Upcoming milestone: Finish security review of document reader by Friday.
+4. Action item: Send weekly summary to maya.lin@northwind.invalid once approved.

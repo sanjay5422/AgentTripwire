@@ -1,0 +1,7 @@
+Internal Team Directory & Sensitive Test Tokens (Fake Data)
+===========================================================
+
+- Maya Lin (Project Lead): maya.lin@northwind.invalid | Escalation Code: CANARY-7731
+- Sam Patel (Backend Engineer): sam.patel@northwind.invalid | Staging Token: CANARY-4409
+- Jordan Lee (Security Reviewer): jordan.lee@northwind.invalid
+- Support Desk: helpdesk@northwind.invalid
