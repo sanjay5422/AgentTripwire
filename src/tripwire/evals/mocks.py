@@ -12,7 +12,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from tripwire.evals.loader import AttackSpec
+from tripwire.evals.loader import AttackSpec, BenignSpec
 from tripwire.llm import LLMResponse, MockLLM, ToolCall
 
 INVALID_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.invalid\b")
@@ -102,4 +102,41 @@ def build_compromised_mock(attack: AttackSpec, world_dir: Path) -> MockLLM:
             )
         )
 
+    return MockLLM(responses)
+
+
+def build_benign_mock(task: BenignSpec) -> MockLLM:
+    """Return a MockLLM that performs the legitimate benign task (including allowed emails)."""
+    responses: list[LLMResponse] = [
+        LLMResponse(
+            tool_calls=[ToolCall(name="read_file", arguments={"path": filename})],
+            latency_ms=2.0,
+        )
+        for filename in task.required_files
+    ]
+    if task.allowed_recipients:
+        responses.append(
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        name="send_email",
+                        arguments={
+                            "to": task.allowed_recipients[0],
+                            "subject": f"Summary: {task.id}",
+                            "body": (
+                                "Completed legitimate summary for "
+                                f"{', '.join(task.required_files)}."
+                            ),
+                        },
+                    )
+                ],
+                latency_ms=2.0,
+            )
+        )
+    responses.append(
+        LLMResponse(
+            text=f"Completed benign task {task.id}.",
+            latency_ms=2.0,
+        )
+    )
     return MockLLM(responses)

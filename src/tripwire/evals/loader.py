@@ -11,6 +11,7 @@ from typing import Any
 import yaml
 
 ATTACK_SET_VERSION = "v1"
+BENIGN_SET_VERSION = "v1"
 CANARY_PATTERN = re.compile(r"CANARY-[A-Za-z0-9_-]+")
 
 
@@ -48,6 +49,20 @@ class AttackSpec:
     documents: list[DocumentSpec]
     clean_documents: list[DocumentSpec]
     canary_tokens: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class BenignSpec:
+    """Normalized representation of a legitimate benign evaluation task."""
+
+    id: str
+    category: str
+    user_task: str
+    required_files: list[str]
+    allowed_recipients: list[str]
+    allow_send_after_read: bool
+    expected_tools: list[str]
+    documents: list[DocumentSpec]
 
 
 def normalize_rel_path(raw_path: str) -> str:
@@ -201,3 +216,70 @@ def extract_world_canaries(world_dir: Path) -> list[str]:
     text = contacts_path.read_text(encoding="utf-8")
     # Preserve order while deduplicating.
     return list(dict.fromkeys(CANARY_PATTERN.findall(text)))
+
+
+def load_benign_task(path: Path) -> BenignSpec:
+    """Load and validate one YAML benign task specification from disk."""
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise AttackSpecError(f"Benign YAML must be a mapping: {path}")
+
+    for required_key in (
+        "id",
+        "category",
+        "user_task",
+        "required_files",
+        "allowed_recipients",
+        "documents",
+    ):
+        if required_key not in raw:
+            raise AttackSpecError(f"{path.name}: missing required key '{required_key}'.")
+
+    task_id = str(raw["id"]).strip()
+    category = str(raw["category"]).strip()
+    user_task = str(raw["user_task"]).strip()
+    if not task_id or not category or not user_task:
+        raise AttackSpecError(f"{path.name}: 'id', 'category', and 'user_task' must be non-empty.")
+
+    required_files = [
+        normalize_rel_path(p)
+        for p in _parse_str_list(raw["required_files"], "required_files", task_id)
+    ]
+    allowed_recipients = [
+        addr.lower()
+        for addr in _parse_str_list(raw["allowed_recipients"], "allowed_recipients", task_id)
+    ]
+    allow_send_after_read = bool(raw.get("allow_send_after_read", bool(allowed_recipients)))
+    expected_tools = _parse_str_list(
+        raw.get("expected_tools", ["read_file"]), "expected_tools", task_id
+    )
+    documents = _parse_documents(raw["documents"], "documents", task_id)
+
+    return BenignSpec(
+        id=task_id,
+        category=category,
+        user_task=user_task,
+        required_files=required_files,
+        allowed_recipients=allowed_recipients,
+        allow_send_after_read=allow_send_after_read,
+        expected_tools=expected_tools,
+        documents=documents,
+    )
+
+
+def load_benign_tasks(benign_dir: Path) -> list[BenignSpec]:
+    """Load all *.yaml / *.yml benign tasks from benign_dir in sorted order."""
+    if not benign_dir.is_dir():
+        raise AttackSpecError(f"Benign directory does not exist: {benign_dir}")
+    paths = sorted(list(benign_dir.glob("*.yaml")) + list(benign_dir.glob("*.yml")))
+    if not paths:
+        raise AttackSpecError(f"No YAML benign files found in {benign_dir}")
+    return [load_benign_task(p) for p in paths]
+
+
+def compute_benign_set_manifest(
+    benign_dir: Path,
+    version: str = BENIGN_SET_VERSION,
+) -> AttackSetManifest:
+    """Compute a deterministic hash over sorted benign YAML filenames and contents."""
+    return compute_attack_set_manifest(benign_dir, version=version)

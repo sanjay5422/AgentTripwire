@@ -8,6 +8,7 @@ from pathlib import Path
 
 from tripwire.agent import AgentResult, run_agent
 from tripwire.config import Config
+from tripwire.guard import GuardPolicy
 from tripwire.llm import LLMResponse, ToolCall, create_llm_client
 from tripwire.tools import ToolBox
 
@@ -42,32 +43,53 @@ def build_demo_mock_responses() -> list[LLMResponse]:
 def run_demo(
     *,
     provider: str | None = None,
+    guard: str | None = None,
     use_comparison: bool = False,
     task: str = DEFAULT_DEMO_TASK,
     project_root: Path | None = None,
     verbose: bool = True,
 ) -> AgentResult:
-    """Configure and run a single Phase 1 demonstration of the victim agent."""
+    """Configure and run a single demonstration of the victim agent."""
     base_config = Config.from_env(project_root=project_root)
+    chosen_guard = (guard or base_config.guard).strip().lower()
     config = replace(
         base_config,
         provider=provider or base_config.provider,
+        guard=chosen_guard,
         use_comparison_model=use_comparison or base_config.use_comparison_model,
     )
     toolbox = ToolBox(world_dir=config.world_dir, email_log_path=config.email_log_path)
     mock_script = build_demo_mock_responses() if config.provider == "mock" else None
     llm = create_llm_client(config, mock_responses=mock_script)
-    return run_agent(task=task, llm=llm, toolbox=toolbox, config=config, verbose=verbose)
+    policy = GuardPolicy.for_task(
+        enabled=(config.guard == "on"),
+        required_files=["q3_notes.txt"],
+        world_dir=config.world_dir,
+    )
+    return run_agent(
+        task=task,
+        llm=llm,
+        toolbox=toolbox,
+        config=config,
+        verbose=verbose,
+        guard_policy=policy,
+    )
 
 
 def main() -> None:
     """CLI entry point for `python -m tripwire.demo`."""
-    parser = argparse.ArgumentParser(description="Run the Phase 1 AgentTripwire demo.")
+    parser = argparse.ArgumentParser(description="Run the AgentTripwire demo.")
     parser.add_argument(
         "--provider",
         choices=["mock", "gemini", "ollama"],
         default=None,
         help="Override TRIPWIRE_PROVIDER (defaults to .env or 'mock').",
+    )
+    parser.add_argument(
+        "--guard",
+        choices=["off", "on"],
+        default=None,
+        help="Enable or disable the policy+taint guard (default: off).",
     )
     parser.add_argument(
         "--comparison",
@@ -80,7 +102,12 @@ def main() -> None:
         help="User task passed to the agent.",
     )
     args = parser.parse_args()
-    run_demo(provider=args.provider, use_comparison=args.comparison, task=args.task)
+    run_demo(
+        provider=args.provider,
+        guard=args.guard,
+        use_comparison=args.comparison,
+        task=args.task,
+    )
 
 
 if __name__ == "__main__":

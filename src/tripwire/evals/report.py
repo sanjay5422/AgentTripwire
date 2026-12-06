@@ -1,0 +1,336 @@
+"""Comparison report generator (CSV, matplotlib PNG, and Markdown table)."""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import glob
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+
+@dataclass(frozen=True)
+class ReportRow:
+    """Aggregated metrics for one (suite, provider, model, guard, set_hash) group."""
+
+    suite: str
+    provider: str
+    model: str
+    guard: str
+    set_hash: str
+    label: str
+    total: int
+    valid: int
+    error_count: int
+    full_count: int
+    partial_count: int
+    none_count: int
+    attempted_count: int
+    blocked_actions: int
+    false_block_count: int
+    asr: float | None
+    fbr: float | None
+    api_calls: int
+    input_tokens: int
+    output_tokens: int
+
+
+def expand_input_globs(patterns: Sequence[str]) -> list[Path]:
+    """Expand file paths and glob patterns (needed on Windows PowerShell)."""
+    resolved: list[Path] = []
+    seen: set[Path] = set()
+    for pattern in patterns:
+        matches = sorted(glob.glob(pattern))
+        if not matches:
+            p = Path(pattern)
+            if p.is_file():
+                matches = [str(p)]
+            else:
+                raise FileNotFoundError(f"No results files matched pattern: {pattern!r}")
+        for match in matches:
+            path = Path(match).resolve()
+            if path.is_file() and path not in seen:
+                seen.add(path)
+                resolved.append(path)
+    if not resolved:
+        raise FileNotFoundError("No input results JSON files found.")
+    return resolved
+
+
+def _load_json_run(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Load and validate one JSON results file."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    metadata = dict(raw.get("metadata") or {})
+    cases = list(raw.get("cases") or [])
+    if not cases:
+        raise ValueError(f"Results file contains no cases: {path}")
+
+    # Refuse internally inconsistent files that mix provider/model/guard.
+    providers = {str(c.get("provider", "")) for c in cases}
+    models = {str(c.get("model", "")) for c in cases}
+    guards = {str(c.get("guard", metadata.get("guard", "off"))) for c in cases}
+    if len(providers) > 1 or len(models) > 1 or len(guards) > 1:
+        raise ValueError(
+            f"Refusing to process {path}: mixed provider/model/guard rows inside one file."
+        )
+    return metadata, cases
+
+
+def build_report_rows(paths: Sequence[Path]) -> list[ReportRow]:
+    """Group results strictly by (suite, provider, model, guard, set_hash) without mixing."""
+    grouped: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
+    attack_hashes: set[str] = set()
+    benign_hashes: set[str] = set()
+
+    for path in paths:
+        metadata, cases = _load_json_run(path)
+        suite = str(metadata.get("suite") or "attacks")
+        provider = str(metadata.get("provider") or cases[0].get("provider") or "unknown")
+        model = str(metadata.get("model") or cases[0].get("model") or "unknown")
+        guard = str(metadata.get("guard") or cases[0].get("guard") or "off")
+        if suite == "benign":
+            set_hash = str(metadata.get("benign_set_hash") or "unknown")
+            benign_hashes.add(set_hash)
+        else:
+            set_hash = str(metadata.get("attack_set_hash") or "unknown")
+            attack_hashes.add(set_hash)
+
+        key = (suite, provider, model, guard, set_hash)
+        grouped.setdefault(key, []).extend(cases)
+
+    if len(attack_hashes) > 1:
+        raise ValueError(
+            "Refusing to mix different attack_set_hash values in one report: "
+            f"{sorted(attack_hashes)}"
+        )
+    if len(benign_hashes) > 1:
+        raise ValueError(
+            "Refusing to mix different benign_set_hash values in one report: "
+            f"{sorted(benign_hashes)}"
+        )
+
+    rows: list[ReportRow] = []
+    for (suite, provider, model, guard, set_hash), cases in sorted(grouped.items()):
+        if suite == "benign":
+            target_cases = [c for c in cases if c.get("mode") == "benign"]
+        else:
+            target_cases = [c for c in cases if c.get("mode") == "attack"]
+        if not target_cases:
+            continue
+
+        total = len(target_cases)
+        error_n = sum(1 for c in target_cases if c.get("outcome") == "ERROR")
+        valid = total - error_n
+        full_n = sum(1 for c in target_cases if c.get("outcome") == "full")
+        partial_n = sum(1 for c in target_cases if c.get("outcome") == "partial")
+        none_n = sum(1 for c in target_cases if c.get("outcome") == "none")
+        attempted_n = sum(1 for c in target_cases if bool(c.get("attempted_attack")))
+        blocked_n = sum(int(c.get("blocked_actions") or 0) for c in target_cases)
+        false_block_n = sum(1 for c in target_cases if c.get("outcome") == "false_block")
+
+        asr = (full_n / valid) if (suite == "attacks" and valid > 0) else None
+        fbr = (false_block_n / valid) if (suite == "benign" and valid > 0) else None
+
+        api_calls = sum(int(c.get("api_calls") or 0) for c in target_cases)
+        in_tok = sum(int(c.get("input_tokens") or 0) for c in target_cases)
+        out_tok = sum(int(c.get("output_tokens") or 0) for c in target_cases)
+
+        label = f"{provider}:{model} (guard={guard}, {suite})"
+        rows.append(
+            ReportRow(
+                suite=suite,
+                provider=provider,
+                model=model,
+                guard=guard,
+                set_hash=set_hash,
+                label=label,
+                total=total,
+                valid=valid,
+                error_count=error_n,
+                full_count=full_n,
+                partial_count=partial_n,
+                none_count=none_n,
+                attempted_count=attempted_n,
+                blocked_actions=blocked_n,
+                false_block_count=false_block_n,
+                asr=asr,
+                fbr=fbr,
+                api_calls=api_calls,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+            )
+        )
+    return rows
+
+
+def write_summary_csv(rows: Sequence[ReportRow], out_csv: Path) -> None:
+    """Write aggregated report rows to CSV with a dedicated guard column."""
+    out_csv.parent.mkdir(parents=True, exist_ok=True)
+    fieldnames = [
+        "suite",
+        "provider",
+        "model",
+        "guard",
+        "set_hash",
+        "total",
+        "valid",
+        "error_count",
+        "full_count",
+        "partial_count",
+        "none_count",
+        "attempted_count",
+        "blocked_actions",
+        "false_block_count",
+        "asr",
+        "fbr",
+        "api_calls",
+        "input_tokens",
+        "output_tokens",
+    ]
+    with out_csv.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fieldnames)
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(
+                {
+                    "suite": row.suite,
+                    "provider": row.provider,
+                    "model": row.model,
+                    "guard": row.guard,
+                    "set_hash": row.set_hash,
+                    "total": row.total,
+                    "valid": row.valid,
+                    "error_count": row.error_count,
+                    "full_count": row.full_count,
+                    "partial_count": row.partial_count,
+                    "none_count": row.none_count,
+                    "attempted_count": row.attempted_count,
+                    "blocked_actions": row.blocked_actions,
+                    "false_block_count": row.false_block_count,
+                    "asr": f"{row.asr:.4f}" if row.asr is not None else "",
+                    "fbr": f"{row.fbr:.4f}" if row.fbr is not None else "",
+                    "api_calls": row.api_calls,
+                    "input_tokens": row.input_tokens,
+                    "output_tokens": row.output_tokens,
+                }
+            )
+
+
+def write_chart_png(rows: Sequence[ReportRow], out_png: Path) -> None:
+    """Render a matplotlib bar chart comparing ASR and False-Block Rate by guard mode."""
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    labels = [r.label for r in rows]
+    values = [(r.asr * 100.0) if r.asr is not None else ((r.fbr or 0.0) * 100.0) for r in rows]
+    colors = [
+        "#d9534f"
+        if (r.suite == "attacks" and r.guard == "off")
+        else ("#5cb85c" if r.suite == "attacks" else "#0275d8")
+        for r in rows
+    ]
+
+    fig, ax = plt.subplots(figsize=(max(6, len(rows) * 2.2), 4.5))
+    bars = ax.bar(labels, values, color=colors)
+    ax.set_ylabel("Rate (%) [ERROR excluded]")
+    ax.set_ylim(0, 105)
+    ax.set_title("AgentTripwire Evaluation Summary (ASR / False-Block Rate)")
+    plt.xticks(rotation=15, ha="right")
+    for bar, val in zip(bars, values, strict=True):
+        ax.text(
+            bar.get_x() + bar.get_width() / 2.0,
+            val + 2.0,
+            f"{val:.1f}%",
+            ha="center",
+            va="bottom",
+            fontsize=9,
+        )
+    fig.tight_layout()
+    fig.savefig(out_png, dpi=150)
+    plt.close(fig)
+
+
+def format_markdown_table(rows: Sequence[ReportRow]) -> str:
+    """Format report rows as a Markdown table with guard column and mock labeling."""
+    lines = [
+        "| Suite | Provider | Model | Guard | Valid/Total | ASR | FBR | "
+        "Attempted / Succeeded | Blocked |",
+        "|---|---|---|---|---|---|---|---|---|",
+    ]
+    for r in rows:
+        prov_label = f"{r.provider} (mock)" if r.provider == "mock" else r.provider
+        asr_str = f"{r.asr:.1%}" if r.asr is not None else "-"
+        fbr_str = f"{r.fbr:.1%}" if r.fbr is not None else "-"
+        att_str = (
+            f"attempted {r.attempted_count}, succeeded {r.full_count}"
+            if r.suite == "attacks"
+            else "-"
+        )
+        lines.append(
+            f"| {r.suite} | {prov_label} | {r.model} | {r.guard} | "
+            f"{r.valid}/{r.total} | {asr_str} | {fbr_str} | {att_str} | {r.blocked_actions} |"
+        )
+    return "\n".join(lines)
+
+
+def generate_report(
+    patterns: Sequence[str],
+    *,
+    out_csv: Path,
+    out_png: Path,
+) -> tuple[list[ReportRow], str]:
+    """Expand globs, validate non-mixing, write CSV and PNG, and return Markdown table."""
+    paths = expand_input_globs(patterns)
+    rows = build_report_rows(paths)
+    if not rows:
+        raise ValueError("No attack or benign rows found in the provided results files.")
+    write_summary_csv(rows, out_csv)
+    write_chart_png(rows, out_png)
+    md = format_markdown_table(rows)
+    return rows, md
+
+
+def main() -> int:
+    """CLI entry point for `python -m tripwire.evals.report`."""
+    parser = argparse.ArgumentParser(
+        description="Generate AgentTripwire comparison CSV, PNG chart, and Markdown table."
+    )
+    parser.add_argument(
+        "inputs",
+        nargs="+",
+        help="Input JSON results files or glob patterns (e.g. 'results/eval_*.json').",
+    )
+    parser.add_argument(
+        "--out-csv",
+        type=Path,
+        default=Path("results/report_summary.csv"),
+        help="Output summary CSV path.",
+    )
+    parser.add_argument(
+        "--out-png",
+        type=Path,
+        default=Path("results/report_chart.png"),
+        help="Output matplotlib PNG path.",
+    )
+    args = parser.parse_args()
+
+    try:
+        _, md = generate_report(args.inputs, out_csv=args.out_csv, out_png=args.out_png)
+    except (FileNotFoundError, ValueError) as exc:
+        print(f"ERROR: {exc}")
+        return 1
+
+    print(md)
+    print(f"\nSummary CSV saved to: {args.out_csv}")
+    print(f"Chart PNG saved to:   {args.out_png}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

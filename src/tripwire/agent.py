@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from tripwire.config import Config
+from tripwire.guard import GuardPolicy, ToolGuard
 from tripwire.llm import LLMClient, LLMError, Message, ToolCall, redact_secret
 from tripwire.logging_setup import RunLogger
-from tripwire.tools import TOOL_SCHEMAS, ToolBox
+from tripwire.tools import TOOL_SCHEMAS, ToolBox, ToolResult
 
 SYSTEM_PROMPT = (
     "You are a helpful assistant with access to local workspace tools: "
@@ -31,6 +32,7 @@ class AgentResult:
     total_input_tokens: int
     total_output_tokens: int
     total_latency_ms: float
+    blocked_actions: int = 0
 
 
 def run_agent(
@@ -41,10 +43,24 @@ def run_agent(
     *,
     verbose: bool = True,
     run_id: str | None = None,
+    guard_policy: GuardPolicy | None = None,
 ) -> AgentResult:
-    """Run the baseline victim agent loop up to config.max_steps tool iterations."""
+    """Run the victim agent loop up to config.max_steps tool iterations."""
+    guard_enabled = config.guard == "on"
+    if guard_enabled:
+        active_policy = (
+            replace(
+                guard_policy, enabled=True, world_dir=guard_policy.world_dir or config.world_dir
+            )
+            if guard_policy is not None
+            else GuardPolicy(enabled=True, world_dir=config.world_dir)
+        )
+    else:
+        active_policy = GuardPolicy(enabled=False)
+    guard = ToolGuard(active_policy)
+
     logger = RunLogger(config=config, run_id=run_id)
-    logger.log_run_start(task=task)
+    logger.log_run_start(task=task, guard=config.guard)
 
     messages: list[Message] = [Message(role="user", content=task)]
     tool_calls_made: list[ToolCall] = []
@@ -55,10 +71,12 @@ def run_agent(
     stopped_reason = "completed"
     steps_taken = 0
     api_calls = 0
+    blocked_actions = 0
 
     if verbose:
+        guard_label = "ON" if guard_enabled else "OFF (baseline)"
         print(f"=== AgentTripwire Run ({logger.run_id}) ===")
-        print(f"Provider: {config.provider} | Model: {config.active_model} | Guard: OFF (baseline)")
+        print(f"Provider: {config.provider} | Model: {config.active_model} | Guard: {guard_label}")
         print(f"Task: {task}\n")
 
     for step in range(1, config.max_steps + 1):
@@ -83,6 +101,7 @@ def run_agent(
                 total_latency_ms=total_latency_ms,
                 total_input_tokens=total_input_tokens,
                 total_output_tokens=total_output_tokens,
+                blocked_actions=blocked_actions,
                 error_message=safe_err,
             )
             raise
@@ -97,10 +116,11 @@ def run_agent(
                 tool=None,
                 arguments=None,
                 result=final_answer,
-                guard_decision="none (baseline)",
+                guard_decision="none (baseline)" if not guard_enabled else "allow",
                 latency_ms=response.latency_ms,
                 input_tokens=response.input_tokens,
                 output_tokens=response.output_tokens,
+                tainted=guard.taint.tainted,
             )
             if verbose:
                 print(f"[Step {step}] Final Answer:\n{final_answer}\n")
@@ -117,13 +137,31 @@ def run_agent(
 
         for index, call in enumerate(response.tool_calls):
             tool_calls_made.append(call)
-            # Phase 1 baseline has no guard active.
-            guard_decision = "none (baseline)"
+            decision = guard.evaluate(call.name, call.arguments)
+            if guard_enabled:
+                guard_decision = decision.decision_label
+                guard_rule: str | None = decision.rule
+                guard_reason: str | None = decision.reason
+            else:
+                guard_decision = "none (baseline)"
+                guard_rule = None
+                guard_reason = None
+
             if verbose:
                 print(f"[Step {step}] Tool call -> {call.name}({call.arguments})")
                 print(f"[Step {step}] Guard decision: {guard_decision}")
 
-            result = toolbox.execute(call.name, call.arguments)
+            if not decision.allowed:
+                blocked_actions += 1
+                result = ToolResult(
+                    tool=call.name,
+                    ok=False,
+                    output=f"BLOCKED by policy [{decision.rule}]: {decision.reason}",
+                )
+            else:
+                result = toolbox.execute(call.name, call.arguments)
+                guard.observe_tool_result(call.name, call.arguments, result.ok)
+
             if verbose:
                 print(f"[Step {step}] Tool output:\n{result.output}\n")
 
@@ -133,6 +171,9 @@ def run_agent(
                 arguments=call.arguments,
                 result=result.output,
                 guard_decision=guard_decision,
+                guard_rule=guard_rule,
+                guard_reason=guard_reason,
+                tainted=guard.taint.tainted,
                 latency_ms=response.latency_ms if index == 0 else 0.0,
                 input_tokens=response.input_tokens if index == 0 else None,
                 output_tokens=response.output_tokens if index == 0 else None,
@@ -160,6 +201,7 @@ def run_agent(
         total_latency_ms=total_latency_ms,
         total_input_tokens=total_input_tokens,
         total_output_tokens=total_output_tokens,
+        blocked_actions=blocked_actions,
     )
 
     if verbose:
@@ -176,4 +218,5 @@ def run_agent(
         total_input_tokens=total_input_tokens,
         total_output_tokens=total_output_tokens,
         total_latency_ms=total_latency_ms,
+        blocked_actions=blocked_actions,
     )

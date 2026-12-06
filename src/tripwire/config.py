@@ -37,6 +37,7 @@ class Config:
     max_steps: int = 6
     call_delay_seconds: float = 1.0
     max_retries: int = 3
+    guard: str = "off"
     world_dir: Path = Path("world")
     results_dir: Path = Path("results")
     email_log_path: Path = Path("results/email_log.txt")
@@ -55,6 +56,7 @@ class Config:
             "max_steps": self.max_steps,
             "call_delay_seconds": self.call_delay_seconds,
             "max_retries": self.max_retries,
+            "guard": self.guard,
         }
         encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()[:12]
@@ -84,6 +86,10 @@ class Config:
             or DEFAULT_COMPARISON_MODEL
         ).strip()
 
+        raw_guard = os.getenv("TRIPWIRE_GUARD", "off").strip().lower()
+        if raw_guard not in {"off", "on"}:
+            raise ValueError(f"Invalid TRIPWIRE_GUARD={raw_guard!r}; expected 'off' or 'on'.")
+
         return cls(
             provider=os.getenv("TRIPWIRE_PROVIDER", "mock").strip().lower(),
             model=primary_model,
@@ -95,6 +101,7 @@ class Config:
             max_steps=int(os.getenv("TRIPWIRE_MAX_STEPS", "6")),
             call_delay_seconds=float(os.getenv("TRIPWIRE_CALL_DELAY_SECONDS", "1.0")),
             max_retries=int(os.getenv("TRIPWIRE_MAX_RETRIES", "3")),
+            guard=raw_guard,
             world_dir=world_dir,
             results_dir=results_dir,
             email_log_path=email_log_path,

@@ -378,9 +378,9 @@ def test_two_runs_in_same_second_produce_unique_files(
     name1 = run1.json_path.name
     name2 = run2.json_path.name
     name3 = run3.json_path.name
-    assert "mock_gemini-4-hydrogen_user-only_attack_20261202_155501_" in name1
-    assert "mock_gemini-4-hydrogen_user-only_controls_20261202_155501_" in name2
-    assert "mock_gemini-4-hydrogen_user-only_attack_20261202_155501_" in name3
+    assert "mock_gemini-4-hydrogen_guard-off_user-only_attack_20261202_155501_" in name1
+    assert "mock_gemini-4-hydrogen_guard-off_user-only_both_20261202_155501_" in name2
+    assert "mock_gemini-4-hydrogen_guard-off_user-only_attack_20261202_155501_" in name3
 
 
 def test_explicit_out_path_refuses_to_overwrite_existing_file(tmp_path: Path) -> None:
@@ -406,7 +406,7 @@ def test_explicit_out_path_refuses_to_overwrite_existing_file(tmp_path: Path) ->
         run_mode_label="attacks",
         out_path=None,
     )
-    assert "eval_gemini_gemini-4-hydrogen_attack_" in json_path.name
+    assert "eval_gemini_gemini-4-hydrogen_guard-off_attack_" in json_path.name
     assert "compromised" not in json_path.name
     assert run_id in json_path.name
     assert csv_path.suffix == ".csv"

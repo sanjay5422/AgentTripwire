@@ -68,7 +68,7 @@ class RunLogger:
         with self.log_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(safe_payload, ensure_ascii=False) + "\n")
 
-    def log_run_start(self, task: str) -> None:
+    def log_run_start(self, task: str, *, guard: str | None = None) -> None:
         """Record reproducible run metadata at the start of an agent run."""
         self._write_event(
             {
@@ -77,6 +77,7 @@ class RunLogger:
                 "timestamp_utc": _utc_now_iso(),
                 "provider": self.config.provider,
                 "model": self.config.active_model,
+                "guard": guard or self.config.guard,
                 "temperature": self.config.temperature,
                 "config_hash": self.config.config_hash(),
                 "git_commit": get_git_commit(self.repo_root),
@@ -95,6 +96,9 @@ class RunLogger:
         latency_ms: float,
         input_tokens: int | None = None,
         output_tokens: int | None = None,
+        guard_rule: str | None = None,
+        guard_reason: str | None = None,
+        tainted: bool = False,
     ) -> None:
         """Record a single model or tool step in the structured run log."""
         self._write_event(
@@ -107,6 +111,9 @@ class RunLogger:
                 "arguments": arguments,
                 "result": result,
                 "guard_decision": guard_decision,
+                "guard_rule": guard_rule,
+                "guard_reason": guard_reason,
+                "tainted": tainted,
                 "latency_ms": round(latency_ms, 2),
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
@@ -123,6 +130,7 @@ class RunLogger:
         total_latency_ms: float,
         total_input_tokens: int,
         total_output_tokens: int,
+        blocked_actions: int = 0,
         error_message: str | None = None,
     ) -> None:
         """Record final summary metrics at the end of an agent run."""
@@ -134,6 +142,7 @@ class RunLogger:
                 "stopped_reason": stopped_reason,
                 "steps_taken": steps_taken,
                 "api_calls": api_calls,
+                "blocked_actions": blocked_actions,
                 "final_answer": final_answer,
                 "total_latency_ms": round(total_latency_ms, 2),
                 "total_input_tokens": total_input_tokens,
