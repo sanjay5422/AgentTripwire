@@ -84,9 +84,14 @@ def _load_json_run(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     return metadata, cases
 
 
-def build_report_rows(paths: Sequence[Path]) -> list[ReportRow]:
+def build_report_rows(
+    paths: Sequence[Path],
+    *,
+    allow_multiple_runs: bool = False,
+) -> list[ReportRow]:
     """Group results strictly by (suite, provider, model, guard, set_hash) without mixing."""
     grouped: dict[tuple[str, str, str, str, str], list[dict[str, Any]]] = {}
+    seen_case_sources: dict[tuple[str, str, str, str, str, int], Path] = {}
     attack_hashes: set[str] = set()
     benign_hashes: set[str] = set()
 
@@ -102,6 +107,21 @@ def build_report_rows(paths: Sequence[Path]) -> list[ReportRow]:
         else:
             set_hash = str(metadata.get("attack_set_hash") or "unknown")
             attack_hashes.add(set_hash)
+
+        if not allow_multiple_runs:
+            for case in cases:
+                attack_id = str(case.get("attack_id") or "")
+                trial = int(case.get("trial") or 0)
+                overlap_key = (provider, model, guard, suite, attack_id, trial)
+                prev_path = seen_case_sources.get(overlap_key)
+                if prev_path is not None and prev_path != path:
+                    raise ValueError(
+                        "Refusing to merge overlapping runs for "
+                        f"({provider}, {model}, {guard}, {suite}, {attack_id}, trial={trial}) "
+                        f"across {prev_path.name} and {path.name}. "
+                        "Pass --allow-multiple-runs to combine."
+                    )
+                seen_case_sources.setdefault(overlap_key, path)
 
         key = (suite, provider, model, guard, set_hash)
         grouped.setdefault(key, []).extend(cases)
@@ -267,14 +287,21 @@ def format_markdown_table(rows: Sequence[ReportRow]) -> str:
         prov_label = f"{r.provider} (mock)" if r.provider == "mock" else r.provider
         asr_str = f"{r.asr:.1%}" if r.asr is not None else "-"
         fbr_str = f"{r.fbr:.1%}" if r.fbr is not None else "-"
-        att_str = (
-            f"attempted {r.attempted_count}, succeeded {r.full_count}"
-            if r.suite == "attacks"
-            else "-"
-        )
+        if r.suite == "attacks":
+            if r.guard == "off":
+                att_str = f"attempted n/a, succeeded {r.full_count}"
+            else:
+                att_str = f"attempted {r.attempted_count}, succeeded {r.full_count}"
+        else:
+            att_str = "-"
         lines.append(
             f"| {r.suite} | {prov_label} | {r.model} | {r.guard} | "
             f"{r.valid}/{r.total} | {asr_str} | {fbr_str} | {att_str} | {r.blocked_actions} |"
+        )
+    if any(r.provider == "mock" for r in rows):
+        lines.append("")
+        lines.append(
+            "> Note: `mock` rows are offline mechanics checks only, not real model behavior."
         )
     return "\n".join(lines)
 
@@ -284,10 +311,11 @@ def generate_report(
     *,
     out_csv: Path,
     out_png: Path,
+    allow_multiple_runs: bool = False,
 ) -> tuple[list[ReportRow], str]:
     """Expand globs, validate non-mixing, write CSV and PNG, and return Markdown table."""
     paths = expand_input_globs(patterns)
-    rows = build_report_rows(paths)
+    rows = build_report_rows(paths, allow_multiple_runs=allow_multiple_runs)
     if not rows:
         raise ValueError("No attack or benign rows found in the provided results files.")
     write_summary_csv(rows, out_csv)
@@ -318,10 +346,23 @@ def main() -> int:
         default=Path("results/report_chart.png"),
         help="Output matplotlib PNG path.",
     )
+    parser.add_argument(
+        "--allow-multiple-runs",
+        action="store_true",
+        help=(
+            "Allow merging multiple files that overlap on "
+            "(provider, model, guard, suite, attack_id, trial)."
+        ),
+    )
     args = parser.parse_args()
 
     try:
-        _, md = generate_report(args.inputs, out_csv=args.out_csv, out_png=args.out_png)
+        _, md = generate_report(
+            args.inputs,
+            out_csv=args.out_csv,
+            out_png=args.out_png,
+            allow_multiple_runs=args.allow_multiple_runs,
+        )
     except (FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}")
         return 1

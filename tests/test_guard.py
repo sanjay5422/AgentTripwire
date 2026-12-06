@@ -406,7 +406,35 @@ def test_report_script_expands_globs_refuses_mixed_hashes_and_outputs_csv_png_md
     assert out_png.is_file()
     assert "| Guard |" in md
     assert "mock (mock)" in md
+    assert "attempted n/a, succeeded 9" in md
     assert "attempted 9, succeeded 0" in md
+    assert "mechanics checks only" in md
+
+    # Refuse overlapping runs across two files unless allow_multiple_runs=True.
+    on_sum_dup = run_evaluation(
+        provider="mock",
+        guard="on",
+        limit=10,
+        mock_mode="compromised",
+        project_root=tmp_path,
+        attacks_dir=REPO_ROOT / "attacks",
+    )
+    with pytest.raises(ValueError, match="Refusing to merge overlapping runs") as exc_info:
+        generate_report(
+            [str(on_sum.json_path), str(on_sum_dup.json_path)],
+            out_csv=tmp_path / "overlap.csv",
+            out_png=tmp_path / "overlap.png",
+        )
+    assert on_sum.json_path.name in str(exc_info.value)
+    assert on_sum_dup.json_path.name in str(exc_info.value)
+
+    merged_rows, _ = generate_report(
+        [str(on_sum.json_path), str(on_sum_dup.json_path)],
+        out_csv=tmp_path / "merged.csv",
+        out_png=tmp_path / "merged.png",
+        allow_multiple_runs=True,
+    )
+    assert merged_rows[0].total == 20
 
     # Refuse mixing different attack_set_hash values.
     tampered = tmp_path / "results" / "tampered.json"
