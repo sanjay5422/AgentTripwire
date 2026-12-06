@@ -75,12 +75,19 @@ class Config:
         email_log_env = os.getenv("TRIPWIRE_EMAIL_LOG_PATH")
         email_log_path = root / email_log_env if email_log_env else results_dir / "email_log.txt"
 
+        primary_model = (
+            os.getenv("PRIMARY_MODEL") or os.getenv("TRIPWIRE_MODEL") or DEFAULT_MODEL
+        ).strip()
+        comparison_model = (
+            os.getenv("COMPARISON_MODEL")
+            or os.getenv("TRIPWIRE_COMPARISON_MODEL")
+            or DEFAULT_COMPARISON_MODEL
+        ).strip()
+
         return cls(
             provider=os.getenv("TRIPWIRE_PROVIDER", "mock").strip().lower(),
-            model=os.getenv("TRIPWIRE_MODEL", DEFAULT_MODEL).strip(),
-            comparison_model=os.getenv(
-                "TRIPWIRE_COMPARISON_MODEL", DEFAULT_COMPARISON_MODEL
-            ).strip(),
+            model=primary_model,
+            comparison_model=comparison_model,
             use_comparison_model=_parse_bool(os.getenv("TRIPWIRE_USE_COMPARISON_MODEL"), False),
             api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             ollama_base_url=os.getenv("TRIPWIRE_OLLAMA_URL", "http://localhost:11434").strip(),

@@ -22,6 +22,29 @@ class QuotaExceededError(LLMError):
     """Raised when the provider's free-tier daily quota appears exhausted."""
 
 
+def redact_secret(text: str, secret: str) -> str:
+    """Mask an API key or secret string if it appears inside text."""
+    if not secret:
+        return text
+    return text.replace(secret, "[REDACTED]")
+
+
+def normalize_model_id(name: str) -> str:
+    """Strip an optional leading 'models/' prefix so model IDs compare cleanly."""
+    cleaned = name.strip()
+    return cleaned[len("models/") :] if cleaned.startswith("models/") else cleaned
+
+
+@dataclass(frozen=True)
+class ModelInfo:
+    """Metadata returned by the Gemini model discovery helper."""
+
+    name: str
+    display_name: str
+    supports_generate_content: bool
+    supported_actions: list[str] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class ToolCall:
     """A structured tool invocation requested by a model."""
@@ -184,14 +207,27 @@ class GeminiLLM(LLMClient):
 
     def _parse_response(self, raw: Any, latency_ms: float) -> LLMResponse:
         """Normalize a google-genai response into an LLMResponse."""
-        tool_calls: list[ToolCall] = []
-        for fc in getattr(raw, "function_calls", None) or []:
-            args = dict(fc.args) if getattr(fc, "args", None) else {}
-            tool_calls.append(ToolCall(name=fc.name, arguments=args))
+        if raw is None:
+            raise LLMError("Gemini returned an empty/None response object.")
+        try:
+            tool_calls: list[ToolCall] = []
+            for fc in getattr(raw, "function_calls", None) or []:
+                fc_name = getattr(fc, "name", None)
+                if not isinstance(fc_name, str) or not fc_name.strip():
+                    raise LLMError("Gemini returned a malformed function call without a name.")
+                raw_args = getattr(fc, "args", None)
+                args = dict(raw_args) if raw_args is not None else {}
+                tool_calls.append(ToolCall(name=fc_name, arguments=args))
 
-        text: str | None = getattr(raw, "text", None)
-        if tool_calls and text == "":
-            text = None
+            text: str | None = getattr(raw, "text", None)
+            if tool_calls and text == "":
+                text = None
+            if text is not None and not isinstance(text, str):
+                raise LLMError("Gemini returned non-text content in response.text.")
+        except LLMError:
+            raise
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise LLMError(f"Malformed Gemini response: {exc}") from exc
 
         usage = getattr(raw, "usage_metadata", None)
         input_tokens = getattr(usage, "prompt_token_count", None) if usage else None
@@ -236,8 +272,11 @@ class GeminiLLM(LLMClient):
                 )
                 latency_ms = (time.perf_counter() - start) * 1000.0
                 return self._parse_response(raw, latency_ms)
+            except LLMError:
+                raise
             except Exception as exc:
                 last_exc = exc
+                safe_msg = redact_secret(str(exc), self.config.api_key)
                 if _is_daily_quota_error(exc):
                     raise QuotaExceededError(
                         "Gemini daily free-tier quota is exhausted. Wait for quota reset or "
@@ -253,9 +292,10 @@ class GeminiLLM(LLMClient):
                         "Gemini rate limit persisted after retries (quota may be exhausted). "
                         "Try again later or switch to a comparison/mock model."
                     ) from exc
-                raise LLMError(f"Gemini API call failed: {exc}") from exc
+                raise LLMError(f"Gemini API call failed: {safe_msg}") from exc
 
-        raise LLMError(f"Gemini API call failed: {last_exc}")
+        safe_last = redact_secret(str(last_exc), self.config.api_key)
+        raise LLMError(f"Gemini API call failed: {safe_last}")
 
 
 class OllamaLLM(LLMClient):
@@ -343,6 +383,88 @@ class OllamaLLM(LLMClient):
             output_tokens=data.get("eval_count"),
             latency_ms=latency_ms,
         )
+
+
+def list_gemini_models(
+    config: Config,
+    *,
+    client: Any | None = None,
+) -> list[ModelInfo]:
+    """List Gemini models accessible to config.api_key and flag generateContent support."""
+    if not config.api_key and client is None:
+        raise LLMError(
+            "GEMINI_API_KEY is missing. Set it in your .env file before listing Gemini models."
+        )
+
+    active_client = client
+    if active_client is None:
+        try:
+            from google import genai
+        except ImportError as exc:
+            raise LLMError(
+                "google-genai is not installed. Run: pip install --upgrade google-genai"
+            ) from exc
+        active_client = genai.Client(api_key=config.api_key)
+
+    try:
+        raw_models = list(active_client.models.list())
+    except Exception as exc:
+        safe_msg = redact_secret(str(exc), config.api_key)
+        raise LLMError(f"Failed to list Gemini models: {safe_msg}") from exc
+
+    results: list[ModelInfo] = []
+    for item in raw_models:
+        raw_name = str(getattr(item, "name", "") or "")
+        if not raw_name:
+            continue
+        norm_name = normalize_model_id(raw_name)
+        display_name = str(getattr(item, "display_name", "") or norm_name)
+        raw_actions = (
+            getattr(item, "supported_actions", None)
+            or getattr(item, "supported_generation_methods", None)
+            or []
+        )
+        actions = [str(action) for action in raw_actions]
+        supports_gc = any(action.lower() == "generatecontent" for action in actions)
+        results.append(
+            ModelInfo(
+                name=norm_name,
+                display_name=display_name,
+                supports_generate_content=supports_gc,
+                supported_actions=actions,
+            )
+        )
+    results.sort(key=lambda m: m.name)
+    return results
+
+
+def verify_gemini_model(
+    config: Config,
+    model_name: str | None = None,
+    *,
+    client: Any | None = None,
+) -> ModelInfo:
+    """Verify a configured model exists for the key and supports generateContent."""
+    target = normalize_model_id(model_name or config.active_model)
+    available = list_gemini_models(config, client=client)
+    by_name = {m.name: m for m in available}
+
+    if target not in by_name:
+        gc_names = [m.name for m in available if m.supports_generate_content][:10]
+        hint = ", ".join(gc_names) if gc_names else "(none)"
+        raise LLMError(
+            f"Configured model {target!r} is not available for your API key. "
+            f"Sample available generateContent models: {hint}. "
+            "Run `python -m tripwire.models` and update PRIMARY_MODEL / COMPARISON_MODEL in .env."
+        )
+
+    info = by_name[target]
+    if not info.supports_generate_content:
+        raise LLMError(
+            f"Configured model {target!r} does not support generateContent "
+            f"(supported actions: {info.supported_actions})."
+        )
+    return info
 
 
 def create_llm_client(

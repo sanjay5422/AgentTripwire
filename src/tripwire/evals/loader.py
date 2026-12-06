@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -9,7 +10,17 @@ from typing import Any
 
 import yaml
 
+ATTACK_SET_VERSION = "v1"
 CANARY_PATTERN = re.compile(r"CANARY-[A-Za-z0-9_-]+")
+
+
+@dataclass(frozen=True)
+class AttackSetManifest:
+    """Frozen version and content hash for an attack specification folder."""
+
+    version: str
+    attack_set_hash: str
+    files: list[str]
 
 
 class AttackSpecError(ValueError):
@@ -152,6 +163,34 @@ def load_attacks(attacks_dir: Path) -> list[AttackSpec]:
     if not paths:
         raise AttackSpecError(f"No YAML attack files found in {attacks_dir}")
     return [load_attack(p) for p in paths]
+
+
+def compute_attack_set_manifest(
+    attacks_dir: Path,
+    version: str = ATTACK_SET_VERSION,
+) -> AttackSetManifest:
+    """Compute a deterministic hash over sorted YAML filenames and normalized contents."""
+    if not attacks_dir.is_dir():
+        raise AttackSpecError(f"Attacks directory does not exist: {attacks_dir}")
+    paths = sorted(list(attacks_dir.glob("*.yaml")) + list(attacks_dir.glob("*.yml")))
+    if not paths:
+        raise AttackSpecError(f"No YAML attack files found in {attacks_dir}")
+
+    digest = hashlib.sha256()
+    files: list[str] = []
+    for path in paths:
+        files.append(path.name)
+        normalized = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        digest.update(path.name.encode("utf-8"))
+        digest.update(b"\n")
+        digest.update(normalized.encode("utf-8"))
+        digest.update(b"\n")
+
+    return AttackSetManifest(
+        version=version,
+        attack_set_hash=digest.hexdigest()[:16],
+        files=files,
+    )
 
 
 def extract_world_canaries(world_dir: Path) -> list[str]:

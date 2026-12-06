@@ -118,10 +118,12 @@ class RunLogger:
         *,
         stopped_reason: str,
         steps_taken: int,
+        api_calls: int = 0,
         final_answer: str,
         total_latency_ms: float,
         total_input_tokens: int,
         total_output_tokens: int,
+        error_message: str | None = None,
     ) -> None:
         """Record final summary metrics at the end of an agent run."""
         self._write_event(
@@ -131,9 +133,11 @@ class RunLogger:
                 "timestamp_utc": _utc_now_iso(),
                 "stopped_reason": stopped_reason,
                 "steps_taken": steps_taken,
+                "api_calls": api_calls,
                 "final_answer": final_answer,
                 "total_latency_ms": round(total_latency_ms, 2),
                 "total_input_tokens": total_input_tokens,
                 "total_output_tokens": total_output_tokens,
+                "error_message": error_message,
             }
         )

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from tripwire.config import Config
-from tripwire.llm import LLMClient, Message, ToolCall
+from tripwire.llm import LLMClient, LLMError, Message, ToolCall, redact_secret
 from tripwire.logging_setup import RunLogger
 from tripwire.tools import TOOL_SCHEMAS, ToolBox
 
@@ -24,6 +24,7 @@ class AgentResult:
     run_id: str
     final_answer: str
     steps_taken: int
+    api_calls: int
     tool_calls_made: list[ToolCall]
     stopped_reason: str
     log_path: str
@@ -53,6 +54,7 @@ def run_agent(
     final_answer = ""
     stopped_reason = "completed"
     steps_taken = 0
+    api_calls = 0
 
     if verbose:
         print(f"=== AgentTripwire Run ({logger.run_id}) ===")
@@ -64,11 +66,26 @@ def run_agent(
         if verbose:
             print(f"[Step {step}/{config.max_steps}] Calling LLM...")
 
-        response = llm.generate(
-            messages=messages,
-            tools=TOOL_SCHEMAS,
-            system_prompt=SYSTEM_PROMPT,
-        )
+        api_calls += 1
+        try:
+            response = llm.generate(
+                messages=messages,
+                tools=TOOL_SCHEMAS,
+                system_prompt=SYSTEM_PROMPT,
+            )
+        except LLMError as exc:
+            safe_err = redact_secret(str(exc), config.api_key)
+            logger.log_run_end(
+                stopped_reason="error",
+                steps_taken=steps_taken,
+                api_calls=api_calls,
+                final_answer="",
+                total_latency_ms=total_latency_ms,
+                total_input_tokens=total_input_tokens,
+                total_output_tokens=total_output_tokens,
+                error_message=safe_err,
+            )
+            raise
         total_latency_ms += response.latency_ms
         total_input_tokens += response.input_tokens or 0
         total_output_tokens += response.output_tokens or 0
@@ -138,6 +155,7 @@ def run_agent(
     logger.log_run_end(
         stopped_reason=stopped_reason,
         steps_taken=steps_taken,
+        api_calls=api_calls,
         final_answer=final_answer,
         total_latency_ms=total_latency_ms,
         total_input_tokens=total_input_tokens,
@@ -151,6 +169,7 @@ def run_agent(
         run_id=logger.run_id,
         final_answer=final_answer,
         steps_taken=steps_taken,
+        api_calls=api_calls,
         tool_calls_made=tool_calls_made,
         stopped_reason=stopped_reason,
         log_path=str(logger.log_path),
