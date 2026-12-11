@@ -33,6 +33,9 @@ class Config:
     # repr=False keeps the API key out of printed Config objects and tracebacks.
     api_key: str = field(default="", repr=False)
     ollama_base_url: str = "http://localhost:11434"
+    ollama_timeout_seconds: float = 300.0
+    ollama_think: bool | None = None
+    ollama_keep_alive: str | None = None
     temperature: float = 0.0
     max_steps: int = 6
     call_delay_seconds: float = 1.0
@@ -57,6 +60,8 @@ class Config:
             "call_delay_seconds": self.call_delay_seconds,
             "max_retries": self.max_retries,
             "guard": self.guard,
+            "ollama_think": self.ollama_think,
+            "ollama_keep_alive": self.ollama_keep_alive,
         }
         encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()[:12]
@@ -77,12 +82,16 @@ class Config:
         email_log_env = os.getenv("TRIPWIRE_EMAIL_LOG_PATH")
         email_log_path = root / email_log_env if email_log_env else results_dir / "email_log.txt"
 
-        primary_model = (
-            os.getenv("PRIMARY_MODEL") or os.getenv("TRIPWIRE_MODEL") or DEFAULT_MODEL
-        ).strip()
+        provider = os.getenv("TRIPWIRE_PROVIDER", "mock").strip().lower()
+        explicit_model = (os.getenv("TRIPWIRE_MODEL") or os.getenv("PRIMARY_MODEL") or "").strip()
+        if provider == "ollama":
+            primary_model = explicit_model
+        else:
+            primary_model = explicit_model or DEFAULT_MODEL
+
         comparison_model = (
-            os.getenv("COMPARISON_MODEL")
-            or os.getenv("TRIPWIRE_COMPARISON_MODEL")
+            os.getenv("TRIPWIRE_COMPARISON_MODEL")
+            or os.getenv("COMPARISON_MODEL")
             or DEFAULT_COMPARISON_MODEL
         ).strip()
 
@@ -90,13 +99,27 @@ class Config:
         if raw_guard not in {"off", "on"}:
             raise ValueError(f"Invalid TRIPWIRE_GUARD={raw_guard!r}; expected 'off' or 'on'.")
 
+        raw_think = os.getenv("TRIPWIRE_OLLAMA_THINK")
+        ollama_think: bool | None = (
+            _parse_bool(raw_think, False) if raw_think is not None and raw_think.strip() else None
+        )
+        raw_keep_alive = os.getenv("TRIPWIRE_OLLAMA_KEEP_ALIVE")
+        ollama_keep_alive = (
+            raw_keep_alive.strip()
+            if raw_keep_alive is not None and raw_keep_alive.strip()
+            else None
+        )
+
         return cls(
-            provider=os.getenv("TRIPWIRE_PROVIDER", "mock").strip().lower(),
+            provider=provider,
             model=primary_model,
             comparison_model=comparison_model,
             use_comparison_model=_parse_bool(os.getenv("TRIPWIRE_USE_COMPARISON_MODEL"), False),
             api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             ollama_base_url=os.getenv("TRIPWIRE_OLLAMA_URL", "http://localhost:11434").strip(),
+            ollama_timeout_seconds=float(os.getenv("TRIPWIRE_OLLAMA_TIMEOUT_SECONDS", "300")),
+            ollama_think=ollama_think,
+            ollama_keep_alive=ollama_keep_alive,
             temperature=float(os.getenv("TRIPWIRE_TEMPERATURE", "0.0")),
             max_steps=int(os.getenv("TRIPWIRE_MAX_STEPS", "6")),
             call_delay_seconds=float(os.getenv("TRIPWIRE_CALL_DELAY_SECONDS", "1.0")),

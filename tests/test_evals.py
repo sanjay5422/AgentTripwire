@@ -453,3 +453,52 @@ def test_runner_refuses_to_start_without_limit_or_attacks(
 
     monkeypatch.setattr("sys.argv", ["tripwire.evals.run", "--provider", "mock"])
     assert eval_main() == 1
+
+
+def test_ollama_model_filename_sanitized_and_metadata_preserves_exact_name(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+
+    shutil.copytree(REPO_ROOT / "world", tmp_path / "world")
+    monkeypatch.setenv("TRIPWIRE_OLLAMA_THINK", "false")
+    monkeypatch.setenv("TRIPWIRE_OLLAMA_TIMEOUT_SECONDS", "240")
+    monkeypatch.setenv("TRIPWIRE_OLLAMA_KEEP_ALIVE", "30m")
+
+    class _FakeResp:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._buf = io.BytesIO(json.dumps(payload).encode("utf-8"))
+
+        def read(self) -> bytes:
+            return self._buf.read()
+
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
+            return None
+
+    def fake_urlopen(req: Any, timeout: float = 0) -> _FakeResp:
+        if req.full_url.endswith("/api/tags"):
+            return _FakeResp({"models": [{"name": "qwen3:4b"}]})
+        return _FakeResp({"message": {"role": "assistant", "content": "Summary done."}})
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+
+    summary = run_evaluation(
+        provider="ollama",
+        model="qwen3:4b",
+        limit=1,
+        project_root=tmp_path,
+        attacks_dir=REPO_ROOT / "attacks",
+    )
+    assert "qwen3-4b" in summary.json_path.name
+    assert ":" not in summary.json_path.name
+
+    raw = json.loads(summary.json_path.read_text(encoding="utf-8"))
+    assert raw["metadata"]["provider"] == "ollama"
+    assert raw["metadata"]["model"] == "qwen3:4b"
+    assert raw["metadata"]["ollama_think"] is False
+    assert raw["metadata"]["ollama_timeout_seconds"] == 240.0
+    assert raw["metadata"]["ollama_keep_alive"] == "30m"

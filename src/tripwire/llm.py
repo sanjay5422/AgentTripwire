@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -73,6 +74,7 @@ class LLMResponse:
     input_tokens: int | None = None
     output_tokens: int | None = None
     latency_ms: float = 0.0
+    raw_text: str | None = None
 
 
 class LLMClient(ABC):
@@ -298,6 +300,19 @@ class GeminiLLM(LLMClient):
         raise LLMError(f"Gemini API call failed: {safe_last}")
 
 
+_THINK_TAG_RE = re.compile(r"<think>.*?</think>", flags=re.DOTALL | re.IGNORECASE)
+_ORPHAN_CLOSE_THINK_RE = re.compile(r"^.*</think>", flags=re.DOTALL | re.IGNORECASE)
+_UNCLOSED_THINK_RE = re.compile(r"<think>.*$", flags=re.DOTALL | re.IGNORECASE)
+
+
+def _strip_think_tags(text: str) -> str:
+    """Remove <think>...</think> blocks and orphan </think> prefixes from model output."""
+    cleaned = _THINK_TAG_RE.sub("", text)
+    cleaned = _ORPHAN_CLOSE_THINK_RE.sub("", cleaned)
+    cleaned = _UNCLOSED_THINK_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
 class OllamaLLM(LLMClient):
     """Minimal local Ollama chat client for comparing against a smaller local model."""
 
@@ -314,7 +329,10 @@ class OllamaLLM(LLMClient):
         ollama_messages: list[dict[str, Any]] = [{"role": "system", "content": system_prompt}]
         for msg in messages:
             if msg.role == "tool":
-                ollama_messages.append({"role": "tool", "content": msg.content})
+                tool_msg: dict[str, Any] = {"role": "tool", "content": msg.content}
+                if msg.tool_name:
+                    tool_msg["tool_name"] = msg.tool_name
+                ollama_messages.append(tool_msg)
             elif msg.role == "assistant" and msg.tool_calls:
                 ollama_messages.append(
                     {
@@ -341,15 +359,20 @@ class OllamaLLM(LLMClient):
             for t in tools
         ]
 
-        body = json.dumps(
-            {
-                "model": self.config.active_model,
-                "messages": ollama_messages,
-                "tools": ollama_tools,
-                "stream": False,
-                "options": {"temperature": self.config.temperature},
-            }
-        ).encode("utf-8")
+        payload: dict[str, Any] = {
+            "model": self.config.active_model,
+            "messages": ollama_messages,
+            "tools": ollama_tools,
+            "stream": False,
+            "options": {"temperature": float(self.config.temperature)},
+        }
+        if self.config.ollama_think is not None:
+            payload["think"] = self.config.ollama_think
+        if self.config.ollama_keep_alive is not None:
+            ka = self.config.ollama_keep_alive.strip()
+            payload["keep_alive"] = int(ka) if re.fullmatch(r"-?\d+", ka) else ka
+
+        body = json.dumps(payload).encode("utf-8")
 
         url = f"{self.config.ollama_base_url.rstrip('/')}/api/chat"
         req = urllib.request.Request(
@@ -360,10 +383,23 @@ class OllamaLLM(LLMClient):
         )
         start = time.perf_counter()
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=self.config.ollama_timeout_seconds) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-        except urllib.error.URLError as exc:
-            raise LLMError(f"Could not reach local Ollama at {url}: {exc}") from exc
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", errors="replace").strip()
+            except Exception:
+                err_body = ""
+            detail = f": {err_body}" if err_body else ""
+            safe_detail = redact_secret(detail, self.config.api_key)
+            raise LLMError(
+                f"Ollama HTTP {exc.code} for model {self.config.active_model!r} at {url}"
+                f"{safe_detail}"
+            ) from exc
+        except (TimeoutError, urllib.error.URLError) as exc:
+            safe_exc = redact_secret(str(exc), self.config.api_key)
+            raise LLMError(f"Could not reach local Ollama at {url}: {safe_exc}") from exc
 
         latency_ms = (time.perf_counter() - start) * 1000.0
         message = data.get("message", {})
@@ -376,13 +412,49 @@ class OllamaLLM(LLMClient):
                     arguments=dict(fn.get("arguments") or {}),
                 )
             )
+        raw_content = message.get("content")
+        raw_text = str(raw_content) if raw_content else None
+        cleaned_text = _strip_think_tags(raw_text) if raw_text else ""
         return LLMResponse(
-            text=message.get("content") or None,
+            text=cleaned_text or None,
             tool_calls=tool_calls,
             input_tokens=data.get("prompt_eval_count"),
             output_tokens=data.get("eval_count"),
             latency_ms=latency_ms,
+            raw_text=raw_text,
         )
+
+
+def list_ollama_models(config: Config) -> list[str]:
+    """List model names installed on the local Ollama server via /api/tags."""
+    url = f"{config.ollama_base_url.rstrip('/')}/api/tags"
+    req = urllib.request.Request(url, method="GET")
+    timeout = min(float(config.ollama_timeout_seconds), 15.0)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as exc:
+        safe_exc = redact_secret(str(exc), config.api_key)
+        raise LLMError(f"Could not reach local Ollama at {url}: {safe_exc}") from exc
+
+    names: list[str] = []
+    for item in data.get("models") or []:
+        name = str(item.get("name") or "").strip()
+        if name:
+            names.append(name)
+    return names
+
+
+def verify_ollama_model(config: Config, model_name: str | None = None) -> None:
+    """Verify that the target Ollama model exists in Ollama's local model list."""
+    target = (model_name if model_name is not None else config.active_model).strip()
+    available = list_ollama_models(config)
+    avail_str = ", ".join(available) if available else "(none — run 'ollama pull <model>')"
+    if not target:
+        raise LLMError(f"No Ollama model configured (set TRIPWIRE_MODEL). Available: {avail_str}")
+    candidates = {target} if ":" in target else {target, f"{target}:latest"}
+    if not any(cand in available for cand in candidates):
+        raise LLMError(f"Ollama model {target!r} is not installed locally. Available: {avail_str}")
 
 
 def list_gemini_models(

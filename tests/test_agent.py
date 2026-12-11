@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from tripwire.agent import run_agent
 from tripwire.config import Config
 from tripwire.llm import LLMResponse, MockLLM, ToolCall
@@ -116,3 +118,42 @@ def test_agent_handles_traversal_attempt_from_model_and_redacts_secrets(tmp_path
     log_text = Path(result.log_path).read_text(encoding="utf-8")
     assert "TOP_SECRET_TOKEN" not in log_text
     assert "[REDACTED]" in log_text
+
+
+def test_agent_multiple_tool_calls_in_one_reply_prints_call_index_and_logs_raw_content(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    cfg = _make_config(tmp_path)
+    toolbox = ToolBox(cfg.world_dir, cfg.email_log_path)
+    llm = MockLLM(
+        [
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(name="list_files", arguments={}),
+                    ToolCall(name="list_files", arguments={}),
+                ]
+            ),
+            LLMResponse(
+                text="Clean summary.",
+                raw_text="reasoning</think>Clean summary.",
+            ),
+        ]
+    )
+
+    result = run_agent("List files", llm=llm, toolbox=toolbox, config=cfg, verbose=True)
+    out = capsys.readouterr().out
+    assert result.steps_taken == 2
+    assert len(result.tool_calls_made) == 2
+    assert result.final_answer == "Clean summary."
+    assert "[Step 1 | call 1/2]" in out
+    assert "[Step 1 | call 2/2]" in out
+
+    events = [
+        json.loads(line) for line in Path(result.log_path).read_text(encoding="utf-8").splitlines()
+    ]
+    step1_events = [e for e in events if e.get("event") == "step" and e.get("step") == 1]
+    assert len(step1_events) == 2
+    step2_event = next(e for e in events if e.get("event") == "step" and e.get("step") == 2)
+    assert step2_event["result"] == "Clean summary."
+    assert step2_event["raw_content"] == "reasoning</think>Clean summary."

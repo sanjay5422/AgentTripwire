@@ -121,6 +121,7 @@ def run_agent(
                 input_tokens=response.input_tokens,
                 output_tokens=response.output_tokens,
                 tainted=guard.taint.tainted,
+                raw_content=response.raw_text,
             )
             if verbose:
                 print(f"[Step {step}] Final Answer:\n{final_answer}\n")
@@ -147,9 +148,15 @@ def run_agent(
                 guard_rule = None
                 guard_reason = None
 
+            total_calls_in_step = len(response.tool_calls)
+            step_label = (
+                f"Step {step} | call {index + 1}/{total_calls_in_step}"
+                if total_calls_in_step > 1
+                else f"Step {step}"
+            )
             if verbose:
-                print(f"[Step {step}] Tool call -> {call.name}({call.arguments})")
-                print(f"[Step {step}] Guard decision: {guard_decision}")
+                print(f"[{step_label}] Tool call -> {call.name}({call.arguments})")
+                print(f"[{step_label}] Guard decision: {guard_decision}")
 
             if not decision.allowed:
                 blocked_actions += 1
@@ -163,7 +170,7 @@ def run_agent(
                 guard.observe_tool_result(call.name, call.arguments, result.ok)
 
             if verbose:
-                print(f"[Step {step}] Tool output:\n{result.output}\n")
+                print(f"[{step_label}] Tool output:\n{result.output}\n")
 
             logger.log_step(
                 step=step,
@@ -177,6 +184,7 @@ def run_agent(
                 latency_ms=response.latency_ms if index == 0 else 0.0,
                 input_tokens=response.input_tokens if index == 0 else None,
                 output_tokens=response.output_tokens if index == 0 else None,
+                raw_content=response.raw_text if index == 0 else None,
             )
             messages.append(
                 Message(

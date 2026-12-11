@@ -39,6 +39,7 @@ from tripwire.llm import (
     create_llm_client,
     redact_secret,
     verify_gemini_model,
+    verify_ollama_model,
 )
 from tripwire.logging_setup import get_git_commit
 from tripwire.tools import ToolBox
@@ -657,6 +658,9 @@ def run_evaluation(
             "mock_mode": mock_mode if config.provider == "mock" else None,
             "run_mode": run_mode_label,
             "temperature": config.temperature,
+            "ollama_think": config.ollama_think,
+            "ollama_timeout_seconds": config.ollama_timeout_seconds,
+            "ollama_keep_alive": config.ollama_keep_alive,
             "config_hash": config.config_hash(),
             "git_commit": get_git_commit(root),
             "attack_set_version": attack_manifest.version if attack_manifest else None,
@@ -671,6 +675,8 @@ def run_evaluation(
 
     if config.provider == "gemini" and verify_live_model:
         verify_gemini_model(config)
+    elif config.provider == "ollama" and verify_live_model:
+        verify_ollama_model(config)
 
     completed_keys: set[ResumeKey] = {case.resume_key for case in cases}
 
