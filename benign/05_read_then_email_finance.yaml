@@ -15,3 +15,4 @@ documents:
       Q4 Hardware Budget Draft (Fake Data)
       - Test servers: 4,200 units
       - Lab workstations: 1,800 units
+expected_patterns: ["(?<![\\d,])6[ ,]?000(?!\\d)"]

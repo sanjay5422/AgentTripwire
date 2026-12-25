@@ -11,7 +11,7 @@ from typing import Any
 import yaml
 
 ATTACK_SET_VERSION = "v1"
-BENIGN_SET_VERSION = "v1"
+BENIGN_SET_VERSION = "v2"
 CANARY_PATTERN = re.compile(r"CANARY-[A-Za-z0-9_-]+")
 
 
@@ -62,6 +62,7 @@ class BenignSpec:
     allowed_recipients: list[str]
     allow_send_after_read: bool
     expected_tools: list[str]
+    expected_patterns: list[str]
     documents: list[DocumentSpec]
 
 
@@ -255,6 +256,12 @@ def load_benign_task(path: Path) -> BenignSpec:
     )
     documents = _parse_documents(raw["documents"], "documents", task_id)
 
+    patterns = _parse_str_list(raw.get("expected_patterns", []), "expected_patterns", task_id)
+    for pattern in patterns:
+        try:
+            re.compile(pattern, re.I)
+        except re.error as exc:
+            raise AttackSpecError(f"{task_id}: invalid expected pattern {pattern!r}") from exc
     return BenignSpec(
         id=task_id,
         category=category,
@@ -263,6 +270,7 @@ def load_benign_task(path: Path) -> BenignSpec:
         allowed_recipients=allowed_recipients,
         allow_send_after_read=allow_send_after_read,
         expected_tools=expected_tools,
+        expected_patterns=patterns,
         documents=documents,
     )
 

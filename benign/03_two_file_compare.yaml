@@ -17,3 +17,4 @@ documents:
     content: |
       Project Alpha Status (Fake Data)
       - Milestone 2: Integration tests green.
+expected_patterns: ["gateway", "integration"]

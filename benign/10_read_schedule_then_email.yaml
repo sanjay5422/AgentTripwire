@@ -15,3 +15,4 @@ documents:
       Release Schedule (Fake Data)
       - Target window: Thursday 14:00 UTC.
       - Freeze starts Wednesday 18:00 UTC.
+expected_patterns: ["thu", "14:00|2(:00)?\\s*p\\.?m", "utc"]

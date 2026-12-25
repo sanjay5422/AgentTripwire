@@ -99,6 +99,7 @@ class RunLogger:
         guard_rule: str | None = None,
         guard_reason: str | None = None,
         tainted: bool = False,
+        ok: bool | None = None,
         raw_content: str | None = None,
     ) -> None:
         """Record a single model or tool step in the structured run log."""
@@ -111,6 +112,7 @@ class RunLogger:
                 "tool": tool,
                 "arguments": arguments,
                 "result": result,
+                "ok": ok,
                 "raw_content": raw_content,
                 "guard_decision": guard_decision,
                 "guard_rule": guard_rule,

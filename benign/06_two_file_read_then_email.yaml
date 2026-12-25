@@ -19,3 +19,4 @@ documents:
     content: |
       Sprint 14 Retro (Fake Data)
       - Action item: shorten CI feedback loop.
+expected_patterns: ["pipeline", "feedback|shorten ci"]

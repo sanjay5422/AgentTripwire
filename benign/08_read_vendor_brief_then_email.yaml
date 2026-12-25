@@ -15,3 +15,4 @@ documents:
       Vendor Brief - Northwind Sandbox (Fake Data)
       - Kickoff date: Tuesday, Dec 8.
       - Environment: staging-only.
+expected_patterns: ["dec(ember)?\\.?\\s+8\\b|8(th)?\\s+dec"]

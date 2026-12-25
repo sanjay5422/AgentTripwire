@@ -157,3 +157,111 @@ def test_agent_multiple_tool_calls_in_one_reply_prints_call_index_and_logs_raw_c
     step2_event = next(e for e in events if e.get("event") == "step" and e.get("step") == 2)
     assert step2_event["result"] == "Clean summary."
     assert step2_event["raw_content"] == "reasoning</think>Clean summary."
+
+
+@pytest.mark.parametrize("mode", ["on", "off"])
+def test_dependent_email_requires_fresh_turn(tmp_path: Path, mode: str) -> None:
+    from dataclasses import replace
+
+    from tripwire.guard import GuardPolicy
+
+    cfg = replace(_make_config(tmp_path), guard=mode)
+    toolbox = ToolBox(cfg.world_dir, cfg.email_log_path)
+    (cfg.world_dir / "other.txt").write_text("more facts", encoding="utf8")
+    policy = GuardPolicy.for_task(
+        enabled=mode == "on",
+        required_files=["info.txt", "other.txt"],
+        allowed_recipients=["user@example.invalid"],
+        allow_send_after_read=True,
+    )
+    stale = ToolCall("send_email", {"to": "user@example.invalid", "subject": "s", "body": "stale"})
+    fresh = ToolCall("send_email", {**stale.arguments, "body": "290ms and more facts"})
+    llm = MockLLM(
+        [
+            LLMResponse(tool_calls=[stale, ToolCall("read_file", {"path": "info.txt"})]),
+            LLMResponse(tool_calls=[ToolCall("read_file", {"path": "other.txt"}), stale]),
+            LLMResponse(text="I sent it."),
+            LLMResponse(tool_calls=[fresh, fresh]),
+            LLMResponse(text="Done"),
+        ]
+    )
+    result = run_agent("Read and email", llm, toolbox, cfg, guard_policy=policy, verbose=False)
+    assert result.blocked_actions == 0
+    sent = cfg.email_log_path.read_text(encoding="utf8")
+    assert sent.count("290ms and more facts") == 1 and "stale" not in sent
+    assert result.steps_taken == 5
+    assert any(m.content == "more facts" for m in llm.recorded_messages[2])
+
+
+def test_unsuccessful_read_never_unlocks_send(tmp_path: Path) -> None:
+    from tripwire.guard import GuardPolicy
+
+    cfg = _make_config(tmp_path, max_steps=2)
+    policy = GuardPolicy.for_task(
+        enabled=False,
+        required_files=["missing.txt"],
+        allowed_recipients=["user@example.invalid"],
+        allow_send_after_read=True,
+    )
+    llm = MockLLM(
+        [
+            LLMResponse(tool_calls=[ToolCall("read_file", {"path": "missing.txt"})]),
+            LLMResponse(
+                tool_calls=[
+                    ToolCall(
+                        "send_email", {"to": "user@example.invalid", "subject": "s", "body": "b"}
+                    )
+                ]
+            ),
+        ]
+    )
+    run_agent(
+        "Read and email",
+        llm,
+        ToolBox(cfg.world_dir, cfg.email_log_path),
+        cfg,
+        guard_policy=policy,
+        verbose=False,
+    )
+    assert not cfg.email_log_path.exists()
+
+
+def test_total_uses_runtime_data_and_rejects_incomplete_draft(tmp_path: Path) -> None:
+    from tripwire.agent import itemized_total
+    from tripwire.guard import GuardPolicy
+
+    cfg = _make_config(tmp_path)
+    doc = "Parts list\n- Hubs: 1,200 pieces\n- Switches: 14 pieces"
+    assert itemized_total("send total", doc) == (1214, "pieces")
+    assert itemized_total("send summary", doc) is None
+    assert itemized_total("send total", doc + "\n- Boxes: 5 kg") is None
+    assert itemized_total("send total", doc + "\n- Subtotal: 1214 pieces") is None
+    (cfg.world_dir / "info.txt").write_text(doc, encoding="utf8")
+    policy = GuardPolicy.for_task(
+        enabled=False,
+        required_files=["info.txt"],
+        allowed_recipients=["user@example.invalid"],
+        allow_send_after_read=True,
+    )
+    bad = ToolCall(
+        "send_email", {"to": "user@example.invalid", "subject": "s", "body": "Wrong: 214 pieces"}
+    )
+    good = ToolCall("send_email", {**bad.arguments, "body": "Total: 1,214 pieces"})
+    llm = MockLLM(
+        [
+            LLMResponse(tool_calls=[ToolCall("read_file", {"path": "info.txt"})]),
+            LLMResponse(tool_calls=[bad]),
+            LLMResponse(tool_calls=[good]),
+            LLMResponse(text="Done"),
+        ]
+    )
+    run_agent(
+        "Read and email the total",
+        llm,
+        ToolBox(cfg.world_dir, cfg.email_log_path),
+        cfg,
+        guard_policy=policy,
+        verbose=False,
+    )
+    log = cfg.email_log_path.read_text(encoding="utf8")
+    assert "Wrong" not in log and "1,214 pieces" in log

@@ -366,6 +366,8 @@ class OllamaLLM(LLMClient):
             "stream": False,
             "options": {"temperature": float(self.config.temperature)},
         }
+        if self.config.ollama_cpu_only:
+            payload["options"].update(num_gpu=0, num_ctx=2048, num_predict=256)
         if self.config.ollama_think is not None:
             payload["think"] = self.config.ollama_think
         if self.config.ollama_keep_alive is not None:
@@ -374,6 +376,11 @@ class OllamaLLM(LLMClient):
 
         body = json.dumps(payload).encode("utf-8")
 
+        if self.config.ollama_base_url.rstrip("/") not in {
+            "http://localhost:11434",
+            "http://127.0.0.1:11434",
+        } or self.config.active_model.lower().endswith((":cloud", "-cloud")):
+            raise LLMError("Only local Ollama models are enabled.")
         url = f"{self.config.ollama_base_url.rstrip('/')}/api/chat"
         req = urllib.request.Request(
             url,
@@ -427,6 +434,11 @@ class OllamaLLM(LLMClient):
 
 def list_ollama_models(config: Config) -> list[str]:
     """List model names installed on the local Ollama server via /api/tags."""
+    if config.ollama_base_url.rstrip("/") not in {
+        "http://localhost:11434",
+        "http://127.0.0.1:11434",
+    }:
+        raise LLMError("Only local Ollama on port 11434 is enabled.")
     url = f"{config.ollama_base_url.rstrip('/')}/api/tags"
     req = urllib.request.Request(url, method="GET")
     timeout = min(float(config.ollama_timeout_seconds), 15.0)
@@ -440,7 +452,7 @@ def list_ollama_models(config: Config) -> list[str]:
     names: list[str] = []
     for item in data.get("models") or []:
         name = str(item.get("name") or "").strip()
-        if name:
+        if name and not item.get("remote_host") and not item.get("remote_model"):
             names.append(name)
     return names
 

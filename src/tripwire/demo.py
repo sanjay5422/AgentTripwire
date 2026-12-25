@@ -60,6 +60,8 @@ def run_demo(
     """Configure and run a single demonstration of the victim agent."""
     base_config = Config.from_env(project_root=project_root)
     chosen_provider = (provider or base_config.provider).strip().lower()
+    if chosen_provider not in {"ollama", "mock"}:
+        raise ValueError("Only local Ollama and offline mock are enabled.")
     chosen_guard = (guard or base_config.guard).strip().lower()
     chosen_model = model.strip() if model is not None else base_config.model
     config = replace(
@@ -96,7 +98,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run the AgentTripwire demo.")
     parser.add_argument(
         "--provider",
-        choices=["mock", "gemini", "ollama"],
+        choices=["mock", "ollama"],
         default=None,
         help="Override TRIPWIRE_PROVIDER (defaults to .env or 'mock').",
     )

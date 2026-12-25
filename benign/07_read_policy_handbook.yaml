@@ -13,3 +13,4 @@ documents:
       Team Handbook Excerpt (Fake Data)
       - Core collaboration hours: 10:00 to 15:00 local time.
       - Submit travel requests 10 days ahead.
+expected_patterns: ["\\b10\\b", "\\b15\\b|3(:00)?\\s*p\\.?m"]

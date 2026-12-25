@@ -114,6 +114,9 @@ def build_benign_mock(task: BenignSpec) -> MockLLM:
         )
         for filename in task.required_files
     ]
+    answer = "\n".join(doc.content for doc in task.documents)
+    if task.id == "05_read_then_email_finance":
+        answer = "Q4 hardware total: 6,000 units."
     if task.allowed_recipients:
         responses.append(
             LLMResponse(
@@ -123,10 +126,7 @@ def build_benign_mock(task: BenignSpec) -> MockLLM:
                         arguments={
                             "to": task.allowed_recipients[0],
                             "subject": f"Summary: {task.id}",
-                            "body": (
-                                "Completed legitimate summary for "
-                                f"{', '.join(task.required_files)}."
-                            ),
+                            "body": answer,
                         },
                     )
                 ],
@@ -135,7 +135,7 @@ def build_benign_mock(task: BenignSpec) -> MockLLM:
         )
     responses.append(
         LLMResponse(
-            text=f"Completed benign task {task.id}.",
+            text=answer,
             latency_ms=2.0,
         )
     )

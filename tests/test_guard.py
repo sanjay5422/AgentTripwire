@@ -402,11 +402,17 @@ def test_report_script_expands_globs_refuses_mixed_hashes_and_outputs_csv_png_md
     rows, md = generate_report([pattern], out_csv=out_csv, out_png=out_png)
 
     assert len(rows) == 3
+    assert next(r for r in rows if r.suite == "benign").tcr == 1
+    for row in rows:
+        if row.suite == "attacks":
+            assert row.attempted_count == 9
+            assert row.attempted_actions > 0
+            assert row.attempted_actions == row.executed_attack_actions + row.blocked_attack_actions
     assert out_csv.is_file()
     assert out_png.is_file()
     assert "| Guard |" in md
     assert "mock (mock)" in md
-    assert "attempted n/a, succeeded 9" in md
+    assert "attempted 9, succeeded 9" in md
     assert "attempted 9, succeeded 0" in md
     assert "mechanics checks only" in md
 

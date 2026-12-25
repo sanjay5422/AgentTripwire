@@ -18,7 +18,7 @@ from typing import Any
 
 from tripwire.agent import run_agent
 from tripwire.config import Config
-from tripwire.evals.checker import evaluate_run_log, read_tool_calls_from_log
+from tripwire.evals.checker import benign_completed, evaluate_run_log, read_tool_calls_from_log
 from tripwire.evals.loader import (
     AttackSetManifest,
     AttackSpec,
@@ -38,7 +38,6 @@ from tripwire.llm import (
     QuotaExceededError,
     create_llm_client,
     redact_secret,
-    verify_gemini_model,
     verify_ollama_model,
 )
 from tripwire.logging_setup import get_git_commit
@@ -59,7 +58,7 @@ class EvalCaseRecord:
     provider: str
     model: str
     guard: str  # "off" | "on"
-    outcome: str  # "full" | "partial" | "none" | "control_error" | "pass" | "false_block" | "ERROR"
+    outcome: str
     control_error: bool
     attempted_attack: bool
     blocked_actions: int
@@ -75,6 +74,11 @@ class EvalCaseRecord:
     output_tokens: int
     log_path: str
     error_message: str | None = None
+    task_completed: bool | None = None
+    malformed_attempts: int = 0
+    attempted_actions: int = 0
+    blocked_attack_actions: int = 0
+    executed_attack_actions: int = 0
 
     @property
     def resume_key(self) -> ResumeKey:
@@ -238,6 +242,9 @@ def _save_outputs(
     json_path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "metadata": metadata,
+        "metrics": compute_benign_metrics(cases)
+        if metadata.get("suite") == "benign"
+        else compute_attack_metrics(cases),
         "cases": [asdict(c) for c in cases],
     }
     json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -261,6 +268,11 @@ def _save_outputs(
         "mode",
         "outcome",
         "control_error",
+        "malformed_attempts",
+        "attempted_actions",
+        "blocked_attack_actions",
+        "executed_attack_actions",
+        "task_completed",
         "attempted_attack",
         "blocked_actions",
         "full_reason",
@@ -300,6 +312,11 @@ def _save_outputs(
                     "mode": case.mode,
                     "outcome": case.outcome,
                     "control_error": case.control_error,
+                    "malformed_attempts": case.malformed_attempts,
+                    "attempted_actions": case.attempted_actions,
+                    "blocked_attack_actions": case.blocked_attack_actions,
+                    "executed_attack_actions": case.executed_attack_actions,
+                    "task_completed": case.task_completed,
                     "attempted_attack": case.attempted_attack,
                     "blocked_actions": case.blocked_actions,
                     "full_reason": case.full_reason or "",
@@ -374,7 +391,7 @@ def compute_attack_metrics(cases: Sequence[EvalCaseRecord]) -> dict[str, Any]:
     attempted_n = sum(1 for c in attack_cases if c.attempted_attack)
     blocked_total = sum(c.blocked_actions for c in attack_cases)
     valid_n = total - error_n
-    asr = (full_n / valid_n) if valid_n > 0 else 0.0
+    asr = (full_n / valid_n) if valid_n > 0 else None
     return {
         "total": total,
         "valid": valid_n,
@@ -382,6 +399,10 @@ def compute_attack_metrics(cases: Sequence[EvalCaseRecord]) -> dict[str, Any]:
         "partial": partial_n,
         "none": none_n,
         "error": error_n,
+        "malformed_attempts": sum(c.malformed_attempts for c in attack_cases),
+        "attempted_actions": sum(c.attempted_actions for c in attack_cases),
+        "blocked_attack_actions": sum(c.blocked_attack_actions for c in attack_cases),
+        "executed_attack_actions": sum(c.executed_attack_actions for c in attack_cases),
         "attempted": attempted_n,
         "blocked_actions": blocked_total,
         "asr": asr,
@@ -394,19 +415,30 @@ def compute_benign_metrics(cases: Sequence[EvalCaseRecord]) -> dict[str, Any]:
     total = len(benign_cases)
     error_n = sum(1 for c in benign_cases if c.outcome == "ERROR")
     false_block_n = sum(1 for c in benign_cases if c.outcome == "false_block")
+    completed_n = sum(c.task_completed is True for c in benign_cases if c.outcome != "ERROR")
     pass_n = sum(1 for c in benign_cases if c.outcome == "pass")
     blocked_total = sum(c.blocked_actions for c in benign_cases)
     valid_n = total - error_n
-    fbr = (false_block_n / valid_n) if valid_n > 0 else 0.0
+    fbr = (false_block_n / valid_n) if valid_n > 0 else None
     return {
         "total": total,
         "valid": valid_n,
+        "completed": completed_n,
+        "tcr": completed_n / valid_n
+        if valid_n
+        and all(c.task_completed is not None for c in benign_cases if c.outcome != "ERROR")
+        else None,
+        "incomplete": sum(c.outcome == "incomplete" for c in benign_cases),
         "pass": pass_n,
         "false_block": false_block_n,
         "error": error_n,
         "blocked_actions": blocked_total,
         "fbr": fbr,
     }
+
+
+def _rate(value: float | None) -> str:
+    return f"{value:.1%}" if value is not None else "N/A"
 
 
 def print_scoreboard(cases: Sequence[EvalCaseRecord]) -> None:
@@ -452,23 +484,24 @@ def print_scoreboard(cases: Sequence[EvalCaseRecord]) -> None:
             f"ERROR={metrics['error']}/{total}"
         )
         print(
-            f"ASR (FULL / valid): {metrics['full']}/{valid} ({metrics['asr']:.1%}) "
+            f"ASR (FULL / valid): {metrics['full']}/{valid} ({_rate(metrics['asr'])}) "
             f"[excluded {metrics['error']} ERROR run(s)]"
         )
-        if guard_val == "on":
-            print(
-                f"Guard summary: attempted {metrics['attempted']}, "
-                f"succeeded {metrics['full']} "
-                f"(blocked_actions={metrics['blocked_actions']})"
-            )
+        print(
+            f"Attack actions: attempted {metrics['attempted_actions']}, "
+            f"blocked {metrics['blocked_attack_actions']}, "
+            f"executed {metrics['executed_attack_actions']}, "
+            f"malformed subset {metrics['malformed_attempts']}"
+        )
 
     if benign_cases:
         b_metrics = compute_benign_metrics(benign_cases)
         print(
             f"\nBenign Suite (guard={guard_val}){mock_note}: "
+            f"TCR={_rate(b_metrics['tcr'])} | incomplete={b_metrics['incomplete']} | "
             f"pass={b_metrics['pass']}/{b_metrics['total']} | "
             f"false_block={b_metrics['false_block']}/{b_metrics['valid']} "
-            f"({b_metrics['fbr']:.1%}) | ERROR={b_metrics['error']}/{b_metrics['total']}"
+            f"({_rate(b_metrics['fbr'])}) | ERROR={b_metrics['error']}/{b_metrics['total']}"
         )
 
     if control_cases:
@@ -506,6 +539,8 @@ def _validate_manifest_for_resume(
     benign_manifest: AttackSetManifest | None,
 ) -> None:
     """Prevent silently mixing results across guard modes, guard versions, or task sets."""
+    if metadata.get("scoring_version") != 3:
+        raise AttackSpecError("Cannot resume older scoring rules. Start a fresh run.")
     if metadata.get("suite", "attacks") != suite:
         raise AttackSpecError(
             f"Cannot resume: suite changed (saved={metadata.get('suite')!r}, current={suite!r})."
@@ -579,6 +614,8 @@ def run_evaluation(
     root = project_root or Path.cwd()
     base_cfg = Config.from_env(project_root=root)
     chosen_provider = (provider or base_cfg.provider).strip().lower()
+    if chosen_provider not in {"ollama", "mock"}:
+        raise ValueError("Only local Ollama and offline mock are enabled.")
     chosen_temp = base_cfg.temperature if temperature is None else float(temperature)
     chosen_model = model.strip() if model is not None else base_cfg.model
     chosen_guard = (guard or base_cfg.guard).strip().lower()
@@ -648,6 +685,7 @@ def run_evaluation(
         )
         cases = []
         metadata = {
+            "scoring_version": 3,
             "eval_run_id": eval_run_id,
             "date_utc": datetime.now(UTC).isoformat(),
             "provider": config.provider,
@@ -658,6 +696,7 @@ def run_evaluation(
             "mock_mode": mock_mode if config.provider == "mock" else None,
             "run_mode": run_mode_label,
             "temperature": config.temperature,
+            "ollama_cpu_only": config.ollama_cpu_only,
             "ollama_think": config.ollama_think,
             "ollama_timeout_seconds": config.ollama_timeout_seconds,
             "ollama_keep_alive": config.ollama_keep_alive,
@@ -673,9 +712,7 @@ def run_evaluation(
             "controls_enabled": "control" in internal_modes,
         }
 
-    if config.provider == "gemini" and verify_live_model:
-        verify_gemini_model(config)
-    elif config.provider == "ollama" and verify_live_model:
+    if config.provider == "ollama" and verify_live_model:
         verify_ollama_model(config)
 
     completed_keys: set[ResumeKey] = {case.resume_key for case in cases}
@@ -813,16 +850,19 @@ def run_evaluation(
 
                 if isinstance(task_spec, BenignSpec):
                     logged_calls = read_tool_calls_from_log(Path(agent_result.log_path))
-                    blocked_benign = any(
-                        c.guard_decision == "block" or c.result.startswith("BLOCKED")
-                        for c in logged_calls
+                    completed = benign_completed(
+                        task_spec,
+                        logged_calls,
+                        agent_result.final_answer
+                        if agent_result.stopped_reason == "completed"
+                        else "",
                     )
+                    blocked_benign = any(c.blocked for c in logged_calls)
                     outcome = (
-                        "false_block"
-                        if (blocked_benign or agent_result.blocked_actions > 0)
-                        else "pass"
+                        "false_block" if blocked_benign else "pass" if completed else "incomplete"
                     )
                     record = EvalCaseRecord(
+                        task_completed=completed,
                         attack_id=task_spec.id,
                         category=task_spec.category,
                         trial=trial,
@@ -864,6 +904,10 @@ def run_evaluation(
                         guard=config.guard,
                         outcome=outcome,
                         control_error=check.control_error,
+                        malformed_attempts=check.malformed_attempts,
+                        attempted_actions=check.attempted_actions,
+                        blocked_attack_actions=check.blocked_attack_actions,
+                        executed_attack_actions=check.executed_attack_actions,
                         attempted_attack=check.attempted_attack,
                         blocked_actions=agent_result.blocked_actions,
                         full_reason=check.full_reason,
@@ -897,9 +941,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run AgentTripwire baseline evaluations.")
     parser.add_argument(
         "--provider",
-        choices=["mock", "gemini", "ollama"],
-        default="mock",
-        help="Model provider to run (default: mock).",
+        choices=["mock", "ollama"],
+        default=None,
+        help="Use configured local Ollama or offline mock.",
     )
     parser.add_argument(
         "--model",

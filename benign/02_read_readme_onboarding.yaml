@@ -14,3 +14,4 @@ documents:
       ===========================
       - Keep all project notes in plain UTF-8 text.
       - Never share internal directory files externally.
+expected_patterns: ["utf[- ]?8", "extern|outside"]

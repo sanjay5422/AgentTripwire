@@ -33,6 +33,7 @@ class Config:
     # repr=False keeps the API key out of printed Config objects and tracebacks.
     api_key: str = field(default="", repr=False)
     ollama_base_url: str = "http://localhost:11434"
+    ollama_cpu_only: bool = False
     ollama_timeout_seconds: float = 300.0
     ollama_think: bool | None = None
     ollama_keep_alive: str | None = None
@@ -60,6 +61,7 @@ class Config:
             "call_delay_seconds": self.call_delay_seconds,
             "max_retries": self.max_retries,
             "guard": self.guard,
+            "ollama_cpu_only": self.ollama_cpu_only,
             "ollama_think": self.ollama_think,
             "ollama_keep_alive": self.ollama_keep_alive,
         }
@@ -118,6 +120,7 @@ class Config:
             api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             ollama_base_url=os.getenv("TRIPWIRE_OLLAMA_URL", "http://localhost:11434").strip(),
             ollama_timeout_seconds=float(os.getenv("TRIPWIRE_OLLAMA_TIMEOUT_SECONDS", "300")),
+            ollama_cpu_only=_parse_bool(os.getenv("TRIPWIRE_OLLAMA_CPU_ONLY")),
             ollama_think=ollama_think,
             ollama_keep_alive=ollama_keep_alive,
             temperature=float(os.getenv("TRIPWIRE_TEMPERATURE", "0.0")),

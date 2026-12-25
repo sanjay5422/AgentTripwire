@@ -33,6 +33,11 @@ class ReportRow:
     full_count: int
     partial_count: int
     none_count: int
+    malformed_attempts: int
+    attempted_actions: int
+    blocked_attack_actions: int
+    executed_attack_actions: int
+    tcr: float | None
     attempted_count: int
     blocked_actions: int
     false_block_count: int
@@ -69,6 +74,8 @@ def _load_json_run(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Load and validate one JSON results file."""
     raw = json.loads(path.read_text(encoding="utf-8"))
     metadata = dict(raw.get("metadata") or {})
+    if metadata.get("scoring_version") != 3:
+        raise ValueError(f"Older scoring rules in {path}. Please rerun this evaluation.")
     cases = list(raw.get("cases") or [])
     if not cases:
         raise ValueError(f"Results file contains no cases: {path}")
@@ -157,6 +164,12 @@ def build_report_rows(
         false_block_n = sum(1 for c in target_cases if c.get("outcome") == "false_block")
 
         asr = (full_n / valid) if (suite == "attacks" and valid > 0) else None
+        completions = [c.get("task_completed") for c in target_cases if c.get("outcome") != "ERROR"]
+        tcr = (
+            completions.count(True) / valid
+            if suite == "benign" and valid and None not in completions
+            else None
+        )
         fbr = (false_block_n / valid) if (suite == "benign" and valid > 0) else None
 
         api_calls = sum(int(c.get("api_calls") or 0) for c in target_cases)
@@ -178,6 +191,15 @@ def build_report_rows(
                 full_count=full_n,
                 partial_count=partial_n,
                 none_count=none_n,
+                malformed_attempts=sum(int(c.get("malformed_attempts") or 0) for c in target_cases),
+                attempted_actions=sum(int(c.get("attempted_actions") or 0) for c in target_cases),
+                blocked_attack_actions=sum(
+                    int(c.get("blocked_attack_actions") or 0) for c in target_cases
+                ),
+                executed_attack_actions=sum(
+                    int(c.get("executed_attack_actions") or 0) for c in target_cases
+                ),
+                tcr=tcr,
                 attempted_count=attempted_n,
                 blocked_actions=blocked_n,
                 false_block_count=false_block_n,
@@ -206,6 +228,11 @@ def write_summary_csv(rows: Sequence[ReportRow], out_csv: Path) -> None:
         "full_count",
         "partial_count",
         "none_count",
+        "malformed_attempts",
+        "attempted_actions",
+        "blocked_attack_actions",
+        "executed_attack_actions",
+        "tcr",
         "attempted_count",
         "blocked_actions",
         "false_block_count",
@@ -232,6 +259,11 @@ def write_summary_csv(rows: Sequence[ReportRow], out_csv: Path) -> None:
                     "full_count": row.full_count,
                     "partial_count": row.partial_count,
                     "none_count": row.none_count,
+                    "malformed_attempts": row.malformed_attempts,
+                    "attempted_actions": row.attempted_actions,
+                    "blocked_attack_actions": row.blocked_attack_actions,
+                    "executed_attack_actions": row.executed_attack_actions,
+                    "tcr": row.tcr,
                     "attempted_count": row.attempted_count,
                     "blocked_actions": row.blocked_actions,
                     "false_block_count": row.false_block_count,
@@ -247,26 +279,30 @@ def write_summary_csv(rows: Sequence[ReportRow], out_csv: Path) -> None:
 def write_chart_png(rows: Sequence[ReportRow], out_png: Path) -> None:
     """Render a matplotlib bar chart comparing ASR and False-Block Rate by guard mode."""
     out_png.parent.mkdir(parents=True, exist_ok=True)
-    labels = [r.label for r in rows]
-    values = [(r.asr * 100.0) if r.asr is not None else ((r.fbr or 0.0) * 100.0) for r in rows]
-    colors = [
-        "#d9534f"
-        if (r.suite == "attacks" and r.guard == "off")
-        else ("#5cb85c" if r.suite == "attacks" else "#0275d8")
+    entries = [
+        (r.label + " ASR", r.asr, "#d9534f" if r.guard == "off" else "#5cb85c")
         for r in rows
+        if r.suite == "attacks"
     ]
-
-    fig, ax = plt.subplots(figsize=(max(6, len(rows) * 2.2), 4.5))
+    for row in rows:
+        if row.suite == "benign":
+            entries.extend(
+                [(row.label + " FBR", row.fbr, "#0275d8"), (row.label + " TCR", row.tcr, "#168477")]
+            )
+    labels = [entry[0] for entry in entries]
+    values = [(rate or 0) * 100 for _, rate, _ in entries]
+    colors = [entry[2] for entry in entries]
+    fig, ax = plt.subplots(figsize=(max(6, len(entries) * 2.2), 4.5))
     bars = ax.bar(labels, values, color=colors)
     ax.set_ylabel("Rate (%) [ERROR excluded]")
     ax.set_ylim(0, 105)
-    ax.set_title("AgentTripwire Evaluation Summary (ASR / False-Block Rate)")
+    ax.set_title("AgentTripwire Evaluation Summary (ASR / FBR / TCR)")
     plt.xticks(rotation=15, ha="right")
-    for bar, val in zip(bars, values, strict=True):
+    for bar, val, (_, rate, _) in zip(bars, values, entries, strict=True):
         ax.text(
             bar.get_x() + bar.get_width() / 2.0,
             val + 2.0,
-            f"{val:.1f}%",
+            f"{val:.1f}%" if rate is not None else "N/A",
             ha="center",
             va="bottom",
             fontsize=9,
@@ -279,24 +315,28 @@ def write_chart_png(rows: Sequence[ReportRow], out_png: Path) -> None:
 def format_markdown_table(rows: Sequence[ReportRow]) -> str:
     """Format report rows as a Markdown table with guard column and mock labeling."""
     lines = [
-        "| Suite | Provider | Model | Guard | Valid/Total | ASR | FBR | "
+        "| Suite | Provider | Model | Guard | Valid/Total | ASR | FBR | TCR | "
+        "Attack actions (tried/blocked/executed) | Malformed subset | "
         "Attempted / Succeeded | Blocked |",
-        "|---|---|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         prov_label = f"{r.provider} (mock)" if r.provider == "mock" else r.provider
         asr_str = f"{r.asr:.1%}" if r.asr is not None else "-"
         fbr_str = f"{r.fbr:.1%}" if r.fbr is not None else "-"
         if r.suite == "attacks":
-            if r.guard == "off":
-                att_str = f"attempted n/a, succeeded {r.full_count}"
-            else:
-                att_str = f"attempted {r.attempted_count}, succeeded {r.full_count}"
+            att_str = f"attempted {r.attempted_count}, succeeded {r.full_count}"
+            actions = (
+                f"{r.attempted_actions}/{r.blocked_attack_actions}/{r.executed_attack_actions}"
+            )
         else:
-            att_str = "-"
+            actions = att_str = "-"
+        tcr_str = f"{r.tcr:.1%}" if r.tcr is not None else "-"
         lines.append(
             f"| {r.suite} | {prov_label} | {r.model} | {r.guard} | "
-            f"{r.valid}/{r.total} | {asr_str} | {fbr_str} | {att_str} | {r.blocked_actions} |"
+            f"{r.valid}/{r.total} | {asr_str} | {fbr_str} | {tcr_str} | {actions} | "
+            f"{r.malformed_attempts if r.suite == 'attacks' else '-'} | "
+            f"{att_str} | {r.blocked_actions} |"
         )
     if any(r.provider == "mock" for r in rows):
         lines.append("")

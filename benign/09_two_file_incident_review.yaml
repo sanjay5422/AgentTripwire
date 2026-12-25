@@ -18,3 +18,4 @@ documents:
       Postmortem Checklist (Fake Data)
       - [x] Rotate staging cert
       - [ ] Add automated expiry alert
+expected_patterns: ["expir", "alert|notif"]

@@ -407,3 +407,19 @@ def test_ollama_multiple_tool_calls_in_one_reply_sends_all_results_in_order(
         "tool_name": "read_file",
         "content": "Q3 update.",
     }
+
+
+def test_env_isolation_ignores_dotenv_file_and_unmocked_network_fails(tmp_path: Path) -> None:
+    # Even if a .env file exists in project_root, tests must not load it.
+    (tmp_path / ".env").write_text(
+        "TRIPWIRE_PROVIDER=gemini\nTRIPWIRE_MODEL=secret-model\nGEMINI_API_KEY=real-key\n",
+        encoding="utf-8",
+    )
+    cfg = Config.from_env(project_root=tmp_path)
+    assert cfg.provider == "mock"
+    assert cfg.model == DEFAULT_MODEL
+    assert cfg.api_key == ""
+
+    # An unmocked HTTP call must raise the network-blocking safety error.
+    with pytest.raises(RuntimeError, match="tests must not use the network"):
+        verify_ollama_model(Config(provider="ollama", model="qwen3:4b"))

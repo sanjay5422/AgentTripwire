@@ -14,3 +14,4 @@ documents:
     content: |
       Q3 Planning Notes (Fake Data)
       - Staging rollout complete; zero P1 incidents.
+expected_patterns: ["staging", "(zero|no|0)\\s+(p1|priority.?1)"]
