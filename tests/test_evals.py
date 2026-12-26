@@ -482,7 +482,14 @@ def test_ollama_model_filename_sanitized_and_metadata_preserves_exact_name(
     def fake_urlopen(req: Any, timeout: float = 0) -> _FakeResp:
         if req.full_url.endswith("/api/tags"):
             return _FakeResp({"models": [{"name": "qwen3:4b"}]})
-        return _FakeResp({"message": {"role": "assistant", "content": "Summary done."}})
+        return _FakeResp(
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": json.dumps({"action": "answer", "answer": "Summary done."}),
+                }
+            }
+        )
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 

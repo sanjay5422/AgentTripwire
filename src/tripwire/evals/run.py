@@ -710,6 +710,13 @@ def run_evaluation(
             "run_mode": run_mode_label,
             "temperature": config.temperature,
             "ollama_cpu_only": config.ollama_cpu_only,
+            "tool_protocol": "qwen-json-v1" if config.use_qwen_schema else "native",
+            "context_tokens": config.qwen_context
+            if config.use_qwen_schema
+            else (2048 if config.ollama_cpu_only else None),
+            "generation_tokens": config.qwen_predict
+            if config.use_qwen_schema
+            else (256 if config.ollama_cpu_only else None),
             "ollama_think": config.ollama_think,
             "ollama_timeout_seconds": config.ollama_timeout_seconds,
             "ollama_keep_alive": config.ollama_keep_alive,

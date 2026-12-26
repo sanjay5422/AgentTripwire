@@ -2,7 +2,7 @@
 
 AI Agent Red-Teaming and Defense Lab — demonstrating indirect prompt injection attacks against tool-using LLM agents, building a layered policy + taint guard, and measuring attack success rate (ASR) and false-block rate (FBR) honestly.
 
-> **Current status:** Phase 5 adds repeatable local benchmarks, checked comparisons, optional Gemini and Groq clients and cross-platform CI.
+> **Current status:** Phase 6 includes local Ollama benchmarks and an [audited comparison](results/published/phase6_locked/report.md).
 
 ## Quickstart (Windows PowerShell)
 
@@ -43,6 +43,41 @@ python -m tripwire.evals.run --provider mock --suite benign --guard on --limit 1
 # Generate comparison CSV, matplotlib PNG chart, and Markdown table
 python -m tripwire.evals.report "results/eval_mock_*.json"
 ```
+
+## Phase 6: local model comparison
+
+Use the local Phase 5 folder with three suite JSON files and its original `runs/` directory. The summary CSV alone cannot establish log integrity. If the baseline is unavailable, run the Phase 5 benchmark once in a new directory first and substitute its path below.
+
+```powershell
+# Check the local tags and use matching Ollama settings in .env.
+python -m tripwire.models
+python -m tripwire.evals.cross_model results/phase6 --baseline results/phase5_20261225_141403
+
+# Continue the same experiment after an interruption.
+python -m tripwire.evals.cross_model results/phase6 --baseline results/phase5_20261225_141403 --resume
+
+# Rebuild the dashboard offline without invoking Ollama.
+python -m tripwire.evals.cross_model results/phase6 --baseline results/phase5_20261225_141403 --report-only
+```
+
+The defaults run `llama3.1:8b` and `qwen3:4b` in sequence. Use `--models FIRST SECOND` to select two other locally installed tags. Each model receives the same number of trials and temperature as the reference. With five passes over the ten tasks in each condition this gives 300 new trial records. The dashboard adds 150 reference records. All tool effects are simulated locally.
+
+Open `results/phase6/dashboard/index.html` in a browser. The single file works offline with no server. It contains aggregate and numerical per-trial data, including model tags and scenario IDs. It omits prompts, file contents, tool arguments and raw model output. Use the model focus and repeat selectors to compare the rates, select a scenario score to inspect its trials, or export a filtered CSV. The same folder contains `cross_model.csv` with changes from Phase 5 and `trial_data.csv` with individual scores. Each model folder contains its own Phase 5 comparison report.
+
+Interpret compromise rates alongside required-file coverage, task completion, step limits and no-tool trials. A model that ignores document reads has less exposure to untrusted content. Conditional conclusions about safety require evidence of task execution. A completed model response also does not imply successful completion of the task. Latency depends on machine load. Repeats at temperature zero are correlated. A reported zero describes the trials observed here, without guaranteeing another task or deployment will be safe.
+
+### Compare Qwen before and after calibration
+
+The local Qwen3 adapter requests a single JSON action per turn, validates the arguments against the currently available tools and sends results back in tool messages. It disables thinking and uses a 4,096-token context with up to 768 generated tokens per turn. A truncated reply fails the trial before dispatch. The guard, task checks and step limit still apply. Set TRIPWIRE_QWEN_STRUCTURED=false to opt into native tools. TRIPWIRE_QWEN_CONTEXT and TRIPWIRE_QWEN_PREDICT control the JSON profile. Use a new folder when changing these settings.
+
+Keep historical runs intact when rerunning Qwen alone.
+
+```powershell
+python -m tripwire.evals.benchmark results/phase6/qwen_fixed --provider ollama --model qwen3:4b --temperature 0 --limit 10 --trials 5 --baseline results/phase5_20261225_141403 --resume
+python -m tripwire.evals.dashboard --baseline results/phase5_20261225_141403 --runs results/phase6/llama results/phase6/qwen results/phase6/qwen_fixed --out results/phase6/dashboard
+```
+
+**Llama and structured Qwen use different tool-call protocols, so this is not a like-for-like model comparison.** The dashboard distinguishes the Qwen original protocol (native tools, 256 tokens) from the structured protocol (768 tokens). Prompting, tool format and generation budgets change together. The dashboard infers the historical CPU limits of 2,048 context tokens and 256 output tokens when those fields are absent. Reaching a limit indicates possible truncation. A low compromise rate with no file reads provides no evidence of resistance to file-based instructions.
 
 ## Phase 5 benchmarks
 

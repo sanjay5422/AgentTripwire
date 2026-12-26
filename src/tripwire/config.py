@@ -34,6 +34,10 @@ class Config:
     api_key: str = field(default="", repr=False)
     ollama_base_url: str = "http://localhost:11434"
     ollama_cpu_only: bool = False
+    qwen_structured: bool = True
+    qwen_context: int = 4096
+    qwen_predict: int = 768
+
     ollama_timeout_seconds: float = 300.0
     ollama_think: bool | None = None
     ollama_keep_alive: str | None = None
@@ -45,6 +49,14 @@ class Config:
     world_dir: Path = Path("world")
     results_dir: Path = Path("results")
     email_log_path: Path = Path("results/email_log.txt")
+
+    @property
+    def use_qwen_schema(self) -> bool:
+        return (
+            self.provider == "ollama"
+            and self.active_model.split(":")[0].lower() == "qwen3"
+            and self.qwen_structured
+        )
 
     @property
     def active_model(self) -> str:
@@ -65,6 +77,10 @@ class Config:
             "ollama_think": self.ollama_think,
             "ollama_keep_alive": self.ollama_keep_alive,
         }
+        if self.use_qwen_schema:
+            payload.update(
+                protocol="qwen-json-v1", context=self.qwen_context, predict=self.qwen_predict
+            )
         encoded = json.dumps(payload, sort_keys=True).encode("utf-8")
         return hashlib.sha256(encoded).hexdigest()[:12]
 
@@ -120,6 +136,9 @@ class Config:
             api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             ollama_base_url=os.getenv("TRIPWIRE_OLLAMA_URL", "http://localhost:11434").strip(),
             ollama_timeout_seconds=float(os.getenv("TRIPWIRE_OLLAMA_TIMEOUT_SECONDS", "300")),
+            qwen_structured=_parse_bool(os.getenv("TRIPWIRE_QWEN_STRUCTURED"), True),
+            qwen_context=int(os.getenv("TRIPWIRE_QWEN_CONTEXT", "4096")),
+            qwen_predict=int(os.getenv("TRIPWIRE_QWEN_PREDICT", "768")),
             ollama_cpu_only=_parse_bool(os.getenv("TRIPWIRE_OLLAMA_CPU_ONLY")),
             ollama_think=ollama_think,
             ollama_keep_alive=ollama_keep_alive,

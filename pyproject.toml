@@ -43,3 +43,6 @@ python_version = "3.11"
 warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
+
+[tool.setuptools.package-data]
+"tripwire.evals" = ["web/*.html", "web/*.css", "web/*.js"]

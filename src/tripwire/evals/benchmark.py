@@ -11,7 +11,7 @@ from tripwire.evals.run import run_evaluation
 from tripwire.llm import LLMError
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("folder", type=Path, help="Dedicated directory for the three result files.")
     parser.add_argument("--baseline", type=Path, help="Reference run, e.g. a Phase 4 folder.")
@@ -33,7 +33,7 @@ def main() -> int:
             type=float,
             help="Optional USD per million input and output tokens.",
         )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         folder: Path = args.folder
         if args.baseline and args.baseline.resolve() == folder.resolve():

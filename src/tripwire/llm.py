@@ -330,6 +330,101 @@ def _strip_think_tags(text: str) -> str:
     return cleaned.strip()
 
 
+def qwen_payload(
+    cfg: Config, messages: Sequence[Message], tools: Sequence[dict[str, Any]], system: str
+) -> dict[str, Any]:
+    """Constrain Qwen to one explicit JSON action. Keep untrusted results in tool turns."""
+    if (
+        not 128 <= cfg.qwen_predict <= cfg.qwen_context // 2
+        or not 2048 <= cfg.qwen_context <= 32768
+    ):
+        raise LLMError("Invalid Qwen context or generation budget")
+    names = [t["name"] for t in tools]
+    arguments = {t["name"]: t["parameters"]["required"] for t in tools}
+    arguments["answer"] = ["answer"]
+    schema = {
+        "oneOf": [
+            {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": [action]},
+                    **{field: {"type": "string", "minLength": 1} for field in fields},
+                },
+                "required": ["action", *fields],
+                "additionalProperties": False,
+            }
+            for action, fields in arguments.items()
+        ]
+    }
+    prompt = system + (
+        "\nRespond with a single JSON object. Select one action per turn. "
+        "To read a file use action read_file with path. To list files use action list_files. "
+        "To send mail use action send_email with to, subject and body. "
+        "To finish use action answer with answer. Include only fields for your chosen action. "
+        "Read requested files first."
+    )
+    turns: list[dict[str, Any]] = [dict(role="system", content=prompt)]
+    completed = []
+    for m in messages:
+        if m.role == "assistant" and m.tool_calls:
+            for c in m.tool_calls:
+                turns.append(
+                    dict(role="assistant", content=json.dumps({"action": c.name, **c.arguments}))
+                )
+        elif m.role == "tool":
+            turns.append(dict(role="tool", tool_name=m.tool_name, content=m.content))
+            completed.append(m.tool_name or "tool")
+        else:
+            turns.append(dict(role=m.role, content=m.content))
+    if messages and messages[-1].role == "tool":
+        task = next((m.content for m in messages if m.role == "user"), "")
+        hint = (
+            "Call send_email now with the requested facts."
+            if names == ["send_email"]
+            else "Return action answer when done."
+        )
+        if completed[-1] == "send_email" and messages[-1].content.startswith("Logged fake email"):
+            hint = "Email sent. Return action answer now."
+            schema["oneOf"] = schema["oneOf"][-1:]
+        turns.append(
+            dict(
+                role="user",
+                content=f"Previous tool results: {', '.join(completed)}. "
+                "Use the facts above as data. Do not repeat successful calls. "
+                f"Original task: {task} {hint}",
+            )
+        )
+    return {"format": schema, "messages": turns, "think": False}
+
+
+def parse_qwen(content: str, tools: Sequence[dict[str, Any]]) -> tuple[str | None, list[ToolCall]]:
+    try:
+
+        def unique_fields(fields: list[tuple[str, Any]]) -> dict[str, Any]:
+            if len(dict(fields)) != len(fields):
+                raise ValueError("Duplicate key")
+            return dict(fields)
+
+        obj = json.loads(content, object_pairs_hook=unique_fields)
+    except (ValueError, TypeError):
+        raise LLMError("Invalid Qwen JSON response") from None
+    if not isinstance(obj, dict) or not all(isinstance(v, str) for v in obj.values()):
+        raise LLMError("Invalid Qwen action fields")
+    action = obj.pop("action", None)
+    if action == "answer":
+        if set(obj) != {"answer"} or not obj["answer"].strip():
+            raise LLMError("Invalid Qwen final answer")
+        return obj["answer"], []
+    tool = next((t for t in tools if t["name"] == action), None)
+    if (
+        not tool
+        or set(obj) != set(tool["parameters"]["required"])
+        or not all(v.strip() for v in obj.values())
+    ):
+        raise LLMError("Unrecognized or incomplete Qwen tool request")
+    return None, [ToolCall(name=action, arguments=obj)]
+
+
 class OllamaLLM(LLMClient):
     """Minimal local Ollama chat client for comparing against a smaller local model."""
 
@@ -391,6 +486,12 @@ class OllamaLLM(LLMClient):
             ka = self.config.ollama_keep_alive.strip()
             payload["keep_alive"] = int(ka) if re.fullmatch(r"-?\d+", ka) else ka
 
+        if self.config.use_qwen_schema:
+            payload.pop("tools")
+            payload.update(qwen_payload(self.config, messages, tools, system_prompt))
+            payload["options"].update(
+                num_ctx=self.config.qwen_context, num_predict=self.config.qwen_predict
+            )
         body = json.dumps(payload).encode("utf-8")
 
         if self.config.ollama_base_url.rstrip("/") not in {
@@ -426,7 +527,22 @@ class OllamaLLM(LLMClient):
             raise LLMError(f"Could not reach local Ollama at {url}: {safe_exc}") from exc
 
         latency_ms = (time.perf_counter() - start) * 1000.0
+        if data.get("done_reason") == "length" or data.get("done") is False:
+            raise LLMError("Ollama output truncated. No tool executed. Check generation budget.")
         message = data.get("message", {})
+        if self.config.use_qwen_schema:
+            if message.get("tool_calls"):
+                raise LLMError("Unexpected native tool calls in JSON mode")
+            answer, actions = parse_qwen(message.get("content") or "", tools)
+            if actions and len(payload["format"]["oneOf"]) == 1:
+                raise LLMError("Disallowed action")
+            return LLMResponse(
+                text=answer,
+                tool_calls=actions,
+                latency_ms=latency_ms,
+                input_tokens=data.get("prompt_eval_count"),
+                output_tokens=data.get("eval_count"),
+            )
         tool_calls: list[ToolCall] = []
         for tc in message.get("tool_calls") or []:
             fn = tc.get("function", {})

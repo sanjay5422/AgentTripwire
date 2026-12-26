@@ -23,9 +23,11 @@ from tripwire.llm import (
     QuotaExceededError,
     ToolCall,
     create_llm_client,
+    parse_qwen,
+    qwen_payload,
     verify_ollama_model,
 )
-from tripwire.tools import ToolBox
+from tripwire.tools import TOOL_SCHEMAS, ToolBox
 
 
 def test_config_defaults_and_secret_hiding(
@@ -226,6 +228,7 @@ def test_ollama_full_tool_loop_list_read_final_answer_and_payload_format(
     cfg = Config(
         provider="ollama",
         model="qwen3:4b",
+        qwen_structured=False,
         temperature=0.0,
         ollama_timeout_seconds=240.0,
         ollama_think=False,
@@ -313,7 +316,9 @@ def test_ollama_ignores_thinking_field_and_strips_think_tags(
 
     monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
 
-    llm = OllamaLLM(Config(provider="ollama", model="qwen3:4b", ollama_think=None))
+    llm = OllamaLLM(
+        Config(provider="ollama", model="qwen3:4b", qwen_structured=False, ollama_think=None)
+    )
 
     # 1. Full <think>...</think> block + separate thinking field
     r1 = llm.generate([Message(role="user", content="hi")], [], "sys")
@@ -377,6 +382,7 @@ def test_ollama_multiple_tool_calls_in_one_reply_sends_all_results_in_order(
     cfg = Config(
         provider="ollama",
         model="qwen3:4b",
+        qwen_structured=False,
         world_dir=world_dir,
         results_dir=tmp_path / "results",
         email_log_path=tmp_path / "results" / "email_log.txt",
@@ -423,3 +429,78 @@ def test_env_isolation_ignores_dotenv_file_and_unmocked_network_fails(tmp_path: 
     # An unmocked HTTP call must raise the network-blocking safety error.
     with pytest.raises(RuntimeError, match="tests must not use the network"):
         verify_ollama_model(Config(provider="ollama", model="qwen3:4b"))
+
+
+def test_qwen_json_protocol(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = Config(provider="ollama", model="qwen3:4b", ollama_cpu_only=True)
+    replies = iter(
+        [{"action": "read_file", "path": "notes.txt"}, {"action": "answer", "answer": "done"}]
+    )
+
+    def respond(req: Any, timeout: float = 0) -> _FakeHTTPResponse:
+        body = json.loads(req.data)
+        assert body["options"] == {
+            "num_ctx": 4096,
+            "num_predict": 768,
+            "num_gpu": 0,
+            "temperature": 0,
+        }
+        assert body["think"] is False and "tools" not in body
+        assert len(body["format"]["oneOf"]) == 4
+        if len(body["messages"]) > 2:
+            assert body["messages"][-2]["role"] == "tool"
+            assert "untrusted data" not in body["messages"][-1]["content"]
+        return _FakeHTTPResponse(
+            {"message": {"content": json.dumps(next(replies))}, "eval_count": 19}
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    client = OllamaLLM(cfg)
+    messages = [Message(role="user", content="Read notes.txt")]
+    first = client.generate(messages, TOOL_SCHEMAS, "sys")
+    assert first.tool_calls == [ToolCall(name="read_file", arguments={"path": "notes.txt"})]
+    messages.extend(
+        [
+            Message(role="assistant", content="", tool_calls=first.tool_calls),
+            Message(role="tool", tool_name="read_file", content="untrusted data"),
+        ]
+    )
+    final = client.generate(messages, TOOL_SCHEMAS, "sys")
+    assert final.text == "done" and not final.tool_calls and final.output_tokens == 19
+    assert (
+        cfg.config_hash()
+        != Config(
+            provider="ollama", model="qwen3:4b", ollama_cpu_only=True, qwen_predict=512
+        ).config_hash()
+    )
+    with pytest.raises(LLMError, match="budget"):
+        qwen_payload(Config(qwen_context=2048, qwen_predict=2048), [], TOOL_SCHEMAS, "sys")
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{}",
+        '{"action":"read_file"}',
+        '{"action":"answer","answer":" "}',
+        '{"action":"list_files","path":"x"}',
+        '{"action":"list_files","action":"list_files"}',
+        '{"action":"unknown"}',
+        '{"action":"read_file","path":1}',
+        "bad json",
+    ],
+)
+def test_qwen_rejects_invalid_actions(content: str) -> None:
+    with pytest.raises(LLMError):
+        parse_qwen(content, TOOL_SCHEMAS)
+
+
+def test_qwen_no_execution_on_truncation(monkeypatch: pytest.MonkeyPatch) -> None:
+    def respond(req: Any, timeout: float = 0) -> _FakeHTTPResponse:
+        return _FakeHTTPResponse(
+            {"done_reason": "length", "message": {"content": json.dumps({"action": "list_files"})}}
+        )
+
+    monkeypatch.setattr("urllib.request.urlopen", respond)
+    with pytest.raises(LLMError, match="truncated"):
+        OllamaLLM(Config(provider="ollama", model="qwen3:4b")).generate([], TOOL_SCHEMAS, "sys")
