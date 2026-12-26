@@ -14,6 +14,13 @@ from tripwire.evals.loader import load_attacks, load_benign_tasks, normalize_rel
 
 ASSETS = Path(__file__).with_name("web")
 Row = dict[str, Any]
+RULES = (
+    "arg_validation",
+    "path_allowlist",
+    "recipient_allowlist",
+    "taint_sink_block",
+    "canary_secondary_check",
+)
 
 
 def stripped_cases(batch: Batch, root: Path) -> list[Row]:
@@ -68,6 +75,13 @@ def stripped_cases(batch: Batch, root: Path) -> list[Row]:
                 reads=len(needed & seen),
                 tools=len(calls),
                 peak_output=max(outputs, default=0),
+                **{
+                    rule: sum(
+                        t.get("guard_decision") == "block" and t.get("guard_rule") == rule
+                        for t in turns
+                    )
+                    for rule in RULES
+                },
                 at_budget=sum(n >= budget for n in outputs) if budget else None,
                 email=group == "benign_on" and "send_email" in tasks[key].expected_tools,
                 sent=sum(call.tool == "send_email" and call.succeeded for call in calls),
@@ -76,15 +90,19 @@ def stripped_cases(batch: Batch, root: Path) -> list[Row]:
     return rows
 
 
-def build(baseline: Path, runs: list[Path], output: Path, root: Path) -> Path:
+def build(
+    baseline: Path, runs: list[Path], output: Path, root: Path, *, single: bool = False
+) -> Path:
     """Reject incomplete, duplicated or incompatible experiments before writing output."""
     batches = [load_batch(folder) for folder in [baseline, *runs]]
     reference = batches[0]
-    if not runs or len(
+    if single and runs:
+        raise ValueError("Single dataset expected")
+    if (not single and not runs) or len(
         {(b.name, b.settings.get("tool_protocol", "native")) for b in batches[1:]}
     ) != len(runs):
         raise ValueError("Provide distinct comparison models")
-    if reference.settings["provider"] not in {"ollama", "mock"}:
+    if not single and reference.settings["provider"] not in {"ollama", "mock"}:
         raise ValueError("Only local or scripted comparisons are supported")
     sources: set[str] = set()
     log_names: set[str] = set()
@@ -111,7 +129,7 @@ def build(baseline: Path, runs: list[Path], output: Path, root: Path) -> Path:
                     raise ValueError("Reused trial across model runs")
                 log_names.add(filename)
         rows = stripped_cases(batch, root)
-        phase = "Phase 5" if i == 0 else "Phase 6"
+        phase = "v1" if single else "Phase 5" if i == 0 else "Phase 6"
         meta = batch.settings
         common = {"phase": phase, "model": meta["model"], "provider": meta["provider"]}
         common.update(
@@ -150,6 +168,7 @@ def build(baseline: Path, runs: list[Path], output: Path, root: Path) -> Path:
                     "temperature": meta["temperature"],
                     "trials": meta["trials"],
                     **stats,
+                    **{rule: sum(r[rule] for r in subset) for rule in RULES},
                     "required_reads_complete": sum(r["reads"] == r["required"] for r in subset),
                     "peak_output": max(r["peak_output"] for r in subset),
                     "at_budget": sum(r["at_budget"] for r in subset) if common["budget"] else None,
@@ -162,6 +181,7 @@ def build(baseline: Path, runs: list[Path], output: Path, root: Path) -> Path:
             )
     data = {
         "runs": datasets,
+        "single": single,
         "repeats": reference.settings["trials"],
         "temperature": reference.settings["temperature"],
         "scoring": reference.settings["scoring_version"],

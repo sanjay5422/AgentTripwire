@@ -61,6 +61,9 @@ def test_report_distinguishes_rates_and_costs(tmp_path: Path) -> None:
     assert rows[-1]["delta_tcr_pp"] == 0
     assert rows[-1]["tcr"] == 1 and rows[-1]["fbr"] == 0
     assert rows[3]["asr"] == 1 and rows[4]["asr"] == 0
+    assert rows[3]["asr_count"] == rows[3]["asr_n"] == 2
+    assert rows[3]["full_repeats"] == 4
+    assert (rows[3]["asr_low"], rows[3]["asr_high"]) == pytest.approx(wilson(2, 2))
     for file, count in [("summary", 6), ("trials", 9), ("scenarios", 12)]:
         with (tmp_path / "report" / f"{file}.csv").open(encoding="utf8") as f:
             assert len(list(csv.DictReader(f))) == count

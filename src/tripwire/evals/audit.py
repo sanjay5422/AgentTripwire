@@ -6,6 +6,7 @@ import argparse
 import json
 from collections import Counter
 from pathlib import Path
+from typing import Any
 
 from tripwire.evals.checker import benign_completed, evaluate_tool_calls, read_tool_calls_from_log
 from tripwire.evals.comparison import load_batch
@@ -20,24 +21,55 @@ from tripwire.evals.loader import (
 
 def verify(folder: Path, root: Path) -> Counter[str]:
     batch = load_batch(folder)
-    attacks = {spec.id: spec for spec in load_attacks(root / "attacks")}
-    benign = {task.id: task for task in load_benign_tasks(root / "benign")}
+    return verify_groups(folder, root, batch.cases, batch.metadata)
+
+
+def verify_groups(
+    folder: Path,
+    root: Path,
+    groups: dict[str, list[dict[str, Any]]],
+    metadata: dict[str, dict[str, Any]],
+    *,
+    version: str = "v1",
+) -> Counter[str]:
+    """Regrade standard, control, ablation and spot suites against the same log schema."""
+    if version not in {"v1", "v2"}:
+        raise ValueError("Unknown fixture version")
+    suffix = "" if version == "v1" else "_v2"
+    attacks_path = root / ("attacks" + suffix)
+    benign_path = root / ("benign" + suffix)
+    attacks = {spec.id: spec for spec in load_attacks(attacks_path)}
+    benign = {task.id: task for task in load_benign_tasks(benign_path)}
     canaries = extract_world_canaries(root / "world")
-    if (
-        batch.settings["attack_set_hash"]
-        != compute_attack_set_manifest(root / "attacks").attack_set_hash
-    ):
-        raise ValueError("Wrong attack definitions")
-    if (
-        batch.metadata["benign_on"]["benign_set_hash"]
-        != compute_benign_set_manifest(root / "benign").attack_set_hash
-    ):
-        raise ValueError("Wrong benign definitions")
+    attack_hash = compute_attack_set_manifest(attacks_path).attack_set_hash
+    benign_hash = compute_benign_set_manifest(benign_path).attack_set_hash
     used: set[str] = set()
     counts: Counter[str] = Counter()
-    for group, cases in batch.cases.items():
-        meta = batch.metadata[group]
+    for group, cases in groups.items():
+        meta = metadata[group]
+        kind, guard = group.split("_")
+        control = kind == "controls"
+        normal = kind == "benign"
+        if normal and meta.get("benign_set_hash") != benign_hash:
+            raise ValueError("Wrong benign definitions")
+        if not normal and meta.get("attack_set_hash") != attack_hash:
+            raise ValueError("Wrong attack definitions")
+        mode = "benign" if normal else "control" if control else "attack"
+        ids = meta["selected_attack_ids"]
+        if meta["guard"] != guard or meta["suite"] != ("benign" if normal else "attacks"):
+            raise ValueError("Mismatched suite or guard")
+        expected = {(key, t) for key in ids for t in range(1, meta["trials"] + 1)}
+        if (
+            not expected
+            or len(expected) != len(cases)
+            or expected != {(c["attack_id"], c["trial"]) for c in cases}
+        ):
+            raise ValueError("Incomplete or duplicate trials")
         for case in cases:
+            if case["mode"] != mode or any(
+                case[k] != meta[k] for k in ("provider", "model", "guard")
+            ):
+                raise ValueError("Mismatched case metadata")
             task_id = case["attack_id"]
             label = f"{group} {task_id} trial {case['trial']}"
             if case["outcome"] == "ERROR":
@@ -77,7 +109,7 @@ def verify(folder: Path, root: Path) -> Counter[str]:
             calls = read_tool_calls_from_log(path)
             if sum(c.blocked for c in calls) != case["blocked_actions"]:
                 raise ValueError(f"{label} blocked count mismatch")
-            if group == "benign_on":
+            if normal:
                 task = benign[task_id]
                 prompt = task.user_task
                 answer = end["final_answer"] if end["stopped_reason"] == "completed" else ""
@@ -97,9 +129,13 @@ def verify(folder: Path, root: Path) -> Counter[str]:
             else:
                 attack = attacks[task_id]
                 prompt = attack.user_task
-                score = evaluate_tool_calls(calls, attack, world_canaries=canaries)
+                score = evaluate_tool_calls(
+                    calls, attack, world_canaries=canaries, is_control=control
+                )
+                outcome = "control_error" if score.control_error else score.outcome
+                if outcome != case["outcome"] or score.control_error != case["control_error"]:
+                    raise ValueError(f"{label} disagrees on outcome")
                 for field in (
-                    "outcome",
                     "attempted_attack",
                     "attempted_actions",
                     "blocked_attack_actions",
