@@ -509,3 +509,18 @@ def test_ollama_model_filename_sanitized_and_metadata_preserves_exact_name(
     assert raw["metadata"]["ollama_think"] is False
     assert raw["metadata"]["ollama_timeout_seconds"] == 240.0
     assert raw["metadata"]["ollama_keep_alive"] == "30m"
+
+
+def test_specific_scenario_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from tripwire.evals import run
+    from tripwire.evals.loader import AttackSpecError
+
+    def fail(**kwargs: Any) -> None:
+        raise AttackSpecError("bad manifest")
+
+    monkeypatch.setattr(run, "run_evaluation", fail)
+    monkeypatch.setattr("sys.argv", ["tripwire", "--limit", "1"])
+    assert run.main() == 1
+    assert "Invalid scenario: bad manifest" in capsys.readouterr().out

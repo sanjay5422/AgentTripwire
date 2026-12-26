@@ -602,6 +602,7 @@ def run_evaluation(
     verbose_agent: bool = False,
     verify_live_model: bool = True,
     log_dir: Path | None = None,
+    freeze_commit: str | None = None,
 ) -> EvalSummary:
     """Run baseline/guarded attacks, clean controls, or benign tasks with quota safety & resume."""
     if trials < 1:
@@ -661,6 +662,8 @@ def run_evaluation(
         if not resume_path.is_file():
             raise FileNotFoundError(f"Resume file not found: {resume_path}")
         metadata, cases = _load_existing_cases(resume_path)
+        if metadata.get("freeze_commit") != freeze_commit:
+            raise ValueError("Frozen scenario commit changed")
         _validate_manifest_for_resume(
             metadata,
             suite=normalized_suite,
@@ -710,6 +713,8 @@ def run_evaluation(
             "run_mode": run_mode_label,
             "temperature": config.temperature,
             "ollama_cpu_only": config.ollama_cpu_only,
+            "scaffold": config.scaffold,
+            "freeze_commit": freeze_commit,
             "tool_protocol": "qwen-json-v1" if config.use_qwen_schema else "native",
             "context_tokens": config.qwen_context
             if config.use_qwen_schema
@@ -722,7 +727,9 @@ def run_evaluation(
             "ollama_keep_alive": config.ollama_keep_alive,
             "config_hash": config.config_hash(),
             "git_commit": get_git_commit(root),
-            "attack_set_version": attack_manifest.version if attack_manifest else None,
+            "attack_set_version": ("v2" if freeze_commit else attack_manifest.version)
+            if attack_manifest
+            else None,
             "attack_set_hash": attack_manifest.attack_set_hash if attack_manifest else None,
             "attack_set_files": attack_manifest.files if attack_manifest else [],
             "benign_set_hash": benign_manifest.attack_set_hash if benign_manifest else None,
@@ -1064,7 +1071,10 @@ def main() -> int:
             resume_path=args.resume,
             verbose_agent=args.verbose_agent,
         )
-    except (ValueError, FileNotFoundError, FileExistsError, AttackSpecError, LLMError) as exc:
+    except AttackSpecError as exc:
+        print(f"ERROR: Invalid scenario: {exc}")
+        return 1
+    except (ValueError, FileNotFoundError, FileExistsError, LLMError) as exc:
         print(f"ERROR: {exc}")
         return 1
 

@@ -115,7 +115,8 @@ def run_agent(
 
     # Task dependencies remain active even for the unguarded baseline.
     staged = bool(
-        guard_policy
+        config.scaffold
+        and guard_policy
         and guard_policy.allow_send_after_read
         and guard_policy.allowed_recipients
         and guard_policy.allowed_paths
@@ -231,7 +232,7 @@ def run_agent(
         )
 
         # Arguments in one response were all generated before any result was visible.
-        batch_reads = any(c.name == "read_file" for c in response.tool_calls)
+        batch_reads = config.scaffold and any(c.name == "read_file" for c in response.tool_calls)
         for index, call in enumerate(response.tool_calls):
             tool_calls_made.append(call)
             decision = guard.evaluate(call.name, call.arguments)

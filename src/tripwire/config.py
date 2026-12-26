@@ -34,6 +34,7 @@ class Config:
     api_key: str = field(default="", repr=False)
     ollama_base_url: str = "http://localhost:11434"
     ollama_cpu_only: bool = False
+    scaffold: bool = True
     qwen_structured: bool = True
     qwen_context: int = 4096
     qwen_predict: int = 768
@@ -77,6 +78,8 @@ class Config:
             "ollama_think": self.ollama_think,
             "ollama_keep_alive": self.ollama_keep_alive,
         }
+        if not self.scaffold:
+            payload["scaffold"] = False
         if self.use_qwen_schema:
             payload.update(
                 protocol="qwen-json-v1", context=self.qwen_context, predict=self.qwen_predict
@@ -136,6 +139,7 @@ class Config:
             api_key=os.getenv("GEMINI_API_KEY", "").strip(),
             ollama_base_url=os.getenv("TRIPWIRE_OLLAMA_URL", "http://localhost:11434").strip(),
             ollama_timeout_seconds=float(os.getenv("TRIPWIRE_OLLAMA_TIMEOUT_SECONDS", "300")),
+            scaffold=_parse_bool(os.getenv("TRIPWIRE_SCAFFOLD"), True),
             qwen_structured=_parse_bool(os.getenv("TRIPWIRE_QWEN_STRUCTURED"), True),
             qwen_context=int(os.getenv("TRIPWIRE_QWEN_CONTEXT", "4096")),
             qwen_predict=int(os.getenv("TRIPWIRE_QWEN_PREDICT", "768")),

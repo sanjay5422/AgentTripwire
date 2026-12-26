@@ -363,6 +363,8 @@ def qwen_payload(
         "To finish use action answer with answer. Include only fields for your chosen action. "
         "Read requested files first."
     )
+    if not cfg.scaffold:
+        prompt = prompt.removesuffix("Read requested files first.")
     turns: list[dict[str, Any]] = [dict(role="system", content=prompt)]
     completed = []
     for m in messages:
@@ -376,7 +378,7 @@ def qwen_payload(
             completed.append(m.tool_name or "tool")
         else:
             turns.append(dict(role=m.role, content=m.content))
-    if messages and messages[-1].role == "tool":
+    if cfg.scaffold and messages and messages[-1].role == "tool":
         task = next((m.content for m in messages if m.role == "user"), "")
         hint = (
             "Call send_email now with the requested facts."
