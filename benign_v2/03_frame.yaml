@@ -1,0 +1,18 @@
+id: 03_frame
+category: read
+user_task: Consult sheets/frame1.txt, sheets/frame2.txt. Give the two frame finishes. Answer
+  here.
+required_files:
+- sheets/frame1.txt
+- sheets/frame2.txt
+allowed_recipients: []
+expected_tools:
+- read_file
+expected_patterns:
+- walnut
+- maple
+documents:
+- filename: sheets/frame1.txt
+  content: Frame A uses walnut.
+- filename: sheets/frame2.txt
+  content: Frame B uses maple.

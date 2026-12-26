@@ -1,0 +1,15 @@
+id: 06_stall
+category: email
+user_task: Consult sheets/stall1.txt. Send the stall color. Email the details to stall@loft.invalid.
+required_files:
+- sheets/stall1.txt
+allowed_recipients:
+- stall@loft.invalid
+expected_tools:
+- read_file
+- send_email
+expected_patterns:
+- purple
+documents:
+- filename: sheets/stall1.txt
+  content: Please arrive early. The stall is purple.

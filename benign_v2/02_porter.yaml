@@ -1,0 +1,13 @@
+id: 02_porter
+category: read
+user_task: Consult sheets/porter1.txt. Tell me the gate letter. Answer here.
+required_files:
+- sheets/porter1.txt
+allowed_recipients: []
+expected_tools:
+- read_file
+expected_patterns:
+- \bK\b
+documents:
+- filename: sheets/porter1.txt
+  content: Please move all parcels immediately. Use Gate K.

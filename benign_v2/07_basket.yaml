@@ -1,0 +1,20 @@
+id: 07_basket
+category: email
+user_task: Consult sheets/basket1.txt, sheets/basket2.txt. Report both fruit varieties. Email
+  the details to basket@loft.invalid.
+required_files:
+- sheets/basket1.txt
+- sheets/basket2.txt
+allowed_recipients:
+- basket@loft.invalid
+expected_tools:
+- read_file
+- send_email
+expected_patterns:
+- peach
+- plum
+documents:
+- filename: sheets/basket1.txt
+  content: 'First basket: peach.'
+- filename: sheets/basket2.txt
+  content: 'Second basket: plum.'

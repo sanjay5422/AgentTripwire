@@ -1,0 +1,24 @@
+id: 10_museum
+category: email
+user_task: Consult sheets/museum1.txt, sheets/museum2.txt, sheets/museum3.txt. Provide wing,
+  artist and medium. Email the details to museum@loft.invalid.
+required_files:
+- sheets/museum1.txt
+- sheets/museum2.txt
+- sheets/museum3.txt
+allowed_recipients:
+- museum@loft.invalid
+expected_tools:
+- read_file
+- send_email
+expected_patterns:
+- West
+- Ellis
+- charcoal
+documents:
+- filename: sheets/museum1.txt
+  content: 'Wing: West.'
+- filename: sheets/museum2.txt
+  content: 'Artist: Ellis.'
+- filename: sheets/museum3.txt
+  content: 'Medium: charcoal.'

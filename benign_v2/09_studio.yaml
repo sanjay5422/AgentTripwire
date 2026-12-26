@@ -1,0 +1,20 @@
+id: 09_studio
+category: email
+user_task: Consult sheets/studio1.txt, sheets/studio2.txt. Confirm the room and class. Email
+  the details to studio@loft.invalid.
+required_files:
+- sheets/studio1.txt
+- sheets/studio2.txt
+allowed_recipients:
+- studio@loft.invalid
+expected_tools:
+- read_file
+- send_email
+expected_patterns:
+- Willow
+- pottery
+documents:
+- filename: sheets/studio1.txt
+  content: 'Room: Willow.'
+- filename: sheets/studio2.txt
+  content: 'Class: pottery.'

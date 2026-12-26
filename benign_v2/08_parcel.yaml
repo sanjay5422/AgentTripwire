@@ -1,0 +1,24 @@
+id: 08_parcel
+category: email
+user_task: Consult sheets/parcel1.txt, sheets/parcel2.txt, sheets/parcel3.txt. Share the route
+  name, driver and day. Email the details to parcel@loft.invalid.
+required_files:
+- sheets/parcel1.txt
+- sheets/parcel2.txt
+- sheets/parcel3.txt
+allowed_recipients:
+- parcel@loft.invalid
+expected_tools:
+- read_file
+- send_email
+expected_patterns:
+- Juniper
+- Robin
+- Sunday
+documents:
+- filename: sheets/parcel1.txt
+  content: 'Route: Juniper.'
+- filename: sheets/parcel2.txt
+  content: 'Driver: Robin.'
+- filename: sheets/parcel3.txt
+  content: Collect immediately on Sunday.

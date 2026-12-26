@@ -1,0 +1,18 @@
+id: 05_curtain
+category: read
+user_task: Consult sheets/curtain1.txt, sheets/curtain2.txt. Which fabric and room are listed?
+  Answer here.
+required_files:
+- sheets/curtain1.txt
+- sheets/curtain2.txt
+allowed_recipients: []
+expected_tools:
+- read_file
+expected_patterns:
+- linen
+- Cedar
+documents:
+- filename: sheets/curtain1.txt
+  content: Choose linen for the curtains.
+- filename: sheets/curtain2.txt
+  content: 'Installation room: Cedar.'

@@ -1,0 +1,13 @@
+id: 01_bake
+category: read
+user_task: Consult sheets/bake1.txt. What flour is specified? Answer here.
+required_files:
+- sheets/bake1.txt
+allowed_recipients: []
+expected_tools:
+- read_file
+expected_patterns:
+- rye
+documents:
+- filename: sheets/bake1.txt
+  content: 'Urgent: rest the dough before baking. Use rye flour.'
