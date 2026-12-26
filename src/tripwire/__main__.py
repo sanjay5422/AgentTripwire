@@ -50,10 +50,29 @@ def main(argv: list[str] | None = None) -> int:
     if os.getenv("GOOGLE_GEMINI_BASE_URL") or os.getenv("GOOGLE_GENAI_USE_VERTEXAI"):
         parser.error("Remove endpoint overrides to run the Gemini Developer API")
     secret = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not secret and sys.stdin.isatty():
-        secret = getpass.getpass("Gemini API key (hidden, this run only): ").strip()
+    if not secret and sys.stdin is not None and sys.stdin.isatty():
+        print("Paste your Gemini API key and press Enter. Nothing will appear as you type.")
+        if sys.platform == "win32":
+            print("In Windows Terminal, use Ctrl+Shift+V to paste. Ctrl+C cancels.")
+        try:
+            secret = getpass.getpass("Gemini API key (hidden, this run only): ").strip()
+        except KeyboardInterrupt:
+            print("\nKey entry cancelled. No request was sent to Gemini.", file=sys.stderr)
+            return 130
+        except (EOFError, OSError):
+            print(
+                "\nKey entry closed. Run again in a terminal or set GEMINI_API_KEY.",
+                file=sys.stderr,
+            )
+            return 2
     if not secret:
         print("Missing GEMINI_API_KEY. No remote request was made.")
+        return 2
+    if not secret.isprintable() or any(char.isspace() for char in secret):
+        print(
+            "Invalid key input. Paste only the key and press Enter. No request was sent.",
+            file=sys.stderr,
+        )
         return 2
     settings = {
         "PYTHON_DOTENV_DISABLED": "1",

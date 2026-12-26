@@ -70,3 +70,36 @@ def test_gemini_benchmark_dispatch(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
 
     monkeypatch.setattr(launch.benchmark, "main", run)
     assert launch.main(["--benchmark", "results/gemini/test"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "message"),
+    [(KeyboardInterrupt(), 130, "cancelled"), (EOFError(), 2, "closed"), (OSError(), 2, "closed")],
+)
+def test_key_entry_interruption(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: BaseException,
+    code: int,
+    message: str,
+) -> None:
+    monkeypatch.setattr(launch.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+
+    def cancel(prompt: str) -> str:
+        raise error
+
+    monkeypatch.setattr(launch.getpass, "getpass", cancel)
+    monkeypatch.setattr(launch, "run_demo", lambda **kw: pytest.fail("Unexpected Gemini request"))
+    assert launch.main([]) == code
+    captured = capsys.readouterr()
+    assert message in captured.err and "Traceback" not in captured.err
+    assert "GEMINI_API_KEY" not in os.environ
+
+
+@pytest.mark.parametrize("typed", ["", "   ", "\x16", "API KEY: example"])
+def test_bad_paste_stops_before_gemini(monkeypatch: pytest.MonkeyPatch, typed: str) -> None:
+    monkeypatch.setattr(launch.sys, "stdin", SimpleNamespace(isatty=lambda: True))
+    monkeypatch.setattr(launch.getpass, "getpass", lambda prompt: typed)
+    monkeypatch.setattr(launch, "run_demo", lambda **kw: pytest.fail("Unexpected Gemini request"))
+    assert launch.main([]) == 2
+    assert "GEMINI_API_KEY" not in os.environ

@@ -36,7 +36,7 @@ Run the following command in the repository root from Windows PowerShell.
 .\.venv\Scripts\python.exe -m tripwire
 ~~~
 
-The main launcher uses Gemini 3.1 Flash-Lite with the guard on. Enter a key at the hidden prompt, or use a process-scoped GEMINI_API_KEY. The launcher skips dotenv files. It sends the task, tool schemas and simulated tool results to Google. Keep private data out of the sandbox. Check usage limits and billing before running a suite.
+The main launcher uses Gemini 3.1 Flash-Lite with the guard on. At the hidden prompt, paste just the key and press Enter. Windows Terminal supports Ctrl+Shift+V. No characters or dots appear. Ctrl+C cancels the run. The launcher skips this prompt when the current process has GEMINI_API_KEY set. The launcher skips dotenv files. It sends the task, tool schemas and simulated tool results to Google. Keep private data out of the sandbox. Check usage limits and billing before running a suite.
 
 ~~~powershell
 # Guard off, guard on and benign tasks, one repeat each
