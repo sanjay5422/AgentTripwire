@@ -226,6 +226,7 @@ def run_agent(
                 role="assistant",
                 content=response.text or "",
                 tool_calls=response.tool_calls,
+                native_content=response.native_content,
             )
         )
 
@@ -315,6 +316,7 @@ def run_agent(
                 Message(
                     role="tool",
                     tool_name=call.name,
+                    call_id=call.call_id,
                     content=result.output,
                 )
             )

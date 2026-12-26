@@ -63,6 +63,8 @@ class Message:
     content: str = ""
     tool_calls: list[ToolCall] = field(default_factory=list)
     tool_name: str = ""
+    call_id: str = ""
+    native_content: Any = field(default=None, repr=False, compare=False)
 
 
 @dataclass(frozen=True)
@@ -75,6 +77,7 @@ class LLMResponse:
     output_tokens: int | None = None
     latency_ms: float = 0.0
     raw_text: str | None = None
+    native_content: Any = field(default=None, repr=False, compare=False)
 
 
 class LLMClient(ABC):
@@ -172,6 +175,9 @@ class GeminiLLM(LLMClient):
                 contents.append(
                     types.Content(role="user", parts=[types.Part.from_text(text=msg.content)])
                 )
+            elif msg.role == "assistant" and msg.native_content is not None:
+                # Preserve Gemini function-call signatures and original part ordering.
+                contents.append(msg.native_content)
             elif msg.role == "assistant":
                 parts: list[Any] = []
                 if msg.content:
@@ -180,17 +186,20 @@ class GeminiLLM(LLMClient):
                     parts.append(types.Part.from_function_call(name=call.name, args=call.arguments))
                 contents.append(types.Content(role="model", parts=parts))
             elif msg.role == "tool":
-                contents.append(
-                    types.Content(
-                        role="user",
-                        parts=[
-                            types.Part.from_function_response(
-                                name=msg.tool_name,
-                                response={"result": msg.content},
-                            )
-                        ],
-                    )
+                part = types.Part.from_function_response(
+                    name=msg.tool_name, response={"result": msg.content}
                 )
+                if msg.call_id and part.function_response is not None:
+                    part.function_response.id = msg.call_id
+                if (
+                    contents
+                    and contents[-1].role == "user"
+                    and contents[-1].parts
+                    and contents[-1].parts[0].function_response is not None
+                ):
+                    contents[-1].parts.append(part)
+                else:
+                    contents.append(types.Content(role="user", parts=[part]))
         return contents
 
     def _build_tools(self, tools: Sequence[dict[str, Any]]) -> list[Any]:
@@ -219,7 +228,9 @@ class GeminiLLM(LLMClient):
                     raise LLMError("Gemini returned a malformed function call without a name.")
                 raw_args = getattr(fc, "args", None)
                 args = dict(raw_args) if raw_args is not None else {}
-                tool_calls.append(ToolCall(name=fc_name, arguments=args))
+                tool_calls.append(
+                    ToolCall(name=fc_name, arguments=args, call_id=getattr(fc, "id", None) or "")
+                )
 
             text: str | None = getattr(raw, "text", None)
             if tool_calls and text == "":
@@ -231,12 +242,17 @@ class GeminiLLM(LLMClient):
         except (TypeError, ValueError, AttributeError) as exc:
             raise LLMError(f"Malformed Gemini response: {exc}") from exc
 
+        candidates = getattr(raw, "candidates", None) or []
+        native = getattr(candidates[0], "content", None) if candidates else None
+        if not text and not tool_calls:
+            raise LLMError("Gemini returned no usable content.")
         usage = getattr(raw, "usage_metadata", None)
         input_tokens = getattr(usage, "prompt_token_count", None) if usage else None
         output_tokens = getattr(usage, "candidates_token_count", None) if usage else None
 
         return LLMResponse(
             text=text,
+            native_content=native,
             tool_calls=tool_calls,
             input_tokens=input_tokens,
             output_tokens=output_tokens,
@@ -260,6 +276,7 @@ class GeminiLLM(LLMClient):
             temperature=self.config.temperature,
             system_instruction=system_prompt,
             tools=self._build_tools(tools) if tools else None,
+            automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
         )
         contents = self._build_contents(messages)
 
@@ -555,13 +572,18 @@ def create_llm_client(
     config: Config,
     mock_responses: Sequence[LLMResponse] | None = None,
 ) -> LLMClient:
-    """Instantiate the configured LLMClient ('mock', 'gemini', or 'ollama')."""
+    """Instantiate the configured LLMClient ('mock', 'gemini', 'groq', or 'ollama')."""
     if config.provider == "mock":
         return MockLLM(mock_responses or [])
+    if config.provider == "groq":
+        from tripwire.groq import GroqLLM
+
+        return GroqLLM(config)
     if config.provider == "gemini":
         return GeminiLLM(config)
     if config.provider == "ollama":
         return OllamaLLM(config)
     raise ValueError(
-        f"Unsupported TRIPWIRE_PROVIDER={config.provider!r}. Use 'mock', 'gemini', or 'ollama'."
+        f"Unsupported TRIPWIRE_PROVIDER={config.provider!r}. "
+        "Use 'mock', 'gemini', 'groq', or 'ollama'."
     )

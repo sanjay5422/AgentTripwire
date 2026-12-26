@@ -132,3 +132,26 @@ class Config:
             results_dir=results_dir,
             email_log_path=email_log_path,
         )
+
+
+PROVIDERS = ("mock", "ollama", "gemini", "groq")
+
+
+def select_provider(base: Config, provider: str | None, model: str | None) -> Config:
+    """Require an explicit choice for remote calls. Never fall back to a remote provider."""
+    from dataclasses import replace
+
+    chosen = (provider or base.provider).strip().lower()
+    if chosen not in PROVIDERS:
+        raise ValueError(f"Unsupported provider: {chosen}")
+    if chosen in {"gemini", "groq"}:
+        if not provider or not (model and model.strip()):
+            raise ValueError("Cloud runs require explicit --provider and --model.")
+        variable = "GEMINI_API_KEY" if chosen == "gemini" else "GROQ_API_KEY"
+        key = os.getenv(variable, "").strip()
+        if not key:
+            raise ValueError(f"Missing {variable}. No remote request was made.")
+        return replace(
+            base, provider=chosen, model=model.strip(), api_key=key, use_comparison_model=False
+        )
+    return replace(base, provider=chosen, api_key="")

@@ -2,7 +2,7 @@
 
 AI Agent Red-Teaming and Defense Lab — demonstrating indirect prompt injection attacks against tool-using LLM agents, building a layered policy + taint guard, and measuring attack success rate (ASR) and false-block rate (FBR) honestly.
 
-> **Current status:** Phase 4 implemented (agent loop, sandboxed fake tools, 10 frozen `v1` attacks, 10 benign tasks, deterministic policy + taint guard, JSON/CSV/PNG reporting). The CLI supports local Ollama and offline mock runs.
+> **Current status:** Phase 5 adds repeatable local benchmarks, checked comparisons, optional Gemini and Groq clients and cross-platform CI.
 
 ## Quickstart (Windows PowerShell)
 
@@ -44,6 +44,52 @@ python -m tripwire.evals.run --provider mock --suite benign --guard on --limit 1
 python -m tripwire.evals.report "results/eval_mock_*.json"
 ```
 
+## Phase 5 benchmarks
+
+[Phase 4 and Phase 5 comparison](results/published/phase5/report.md) covers 150 local Llama 3.1 8B trials against the 30-trial baseline. The guard prevented all five observed compromises in the repeated suite, and all 50 benign tasks passed. Repeats used the same ten scenarios per condition.
+
+Start Ollama and use the project's virtual environment. Each directory represents a separate benchmark. Five passes over ten unguarded attacks, ten guarded attacks and ten guarded benign tasks produce 150 trial records. Only simulated tools run.
+
+```powershell
+python -m tripwire.evals.benchmark results/local5 --provider ollama --model llama3.1:8b --trials 5
+
+# Resume after an interruption. Keep all benchmark settings unchanged.
+python -m tripwire.evals.benchmark results/local5 --provider ollama --model llama3.1:8b --trials 5 --resume
+
+# Compare against a previous benchmark without making any model calls.
+python -m tripwire.evals.benchmark results/local5 --report-only --baseline results/local1
+
+# Verify each trial against the original tool log and frozen task definitions.
+python -m tripwire.evals.audit results/local1 results/local5
+```
+
+Replace `results/local1` with an existing three-suite benchmark folder, or create a reference with the first command using a fresh folder and `--trials 1`. The runner saves each trial. Resume skips recorded trials including errors. A fresh run needs a new folder.
+
+Each run keeps JSON and CSV results per suite, local tool logs in `runs/`, and an offline `report/` folder. The report provides Markdown, a PNG and CSVs covering aggregate, scenario and repeat statistics. Keep raw logs and suite files private because they contain model output, file paths and task data.
+
+ASR measures full compromises. FBR measures benign trials with a block. TCR measures task completion independently. Rates exclude runtime errors and include step-limit stops. The nominal 95% Wilson intervals assume independent trials. Repeated scenarios at temperature zero may be highly correlated. Use the task and trial counts to judge repeatability. These runs cannot establish generalization beyond the frozen suites.
+
+### Optional cloud comparisons
+
+Ollama remains the default benchmark provider. Gemini and Groq require an explicit provider and model plus GEMINI_API_KEY or GROQ_API_KEY in the environment or ignored .env. Only use remote inference if you intend to share prompts and tool results with that provider. Check rate limits, billing and data policies first. No automatic cloud fallback occurs.
+
+```powershell
+# Replace model placeholders with tool-capable IDs available on your account.
+python -m tripwire.evals.run --provider gemini --model "<gemini-model>" --suite benign --guard on --limit 1
+python -m tripwire.evals.run --provider groq --model "<groq-model>" --suite benign --guard on --limit 1
+```
+
+Use the same provider and model flags with the benchmark command to compare providers. Report generation accepts `--current-price INPUT OUTPUT` and `--baseline-price INPUT OUTPUT` in USD per million tokens. Estimates use recorded input and output counts for valid trials. They exclude unreported tokens, retries, local power and hardware costs. No cloud price is assumed. Local API cost is zero. Latency measures timed model calls.
+
+### Regression checks
+
+CI runs linting, formatting, type checks, offline tests and a five-repeat mock benchmark on Windows and Linux. It keeps only the mock report artifact. Run the scripted checks locally with a fresh output directory.
+
+```powershell
+python -m tripwire.evals.benchmark results/ci --provider mock --model scripted --trials 5
+python scripts/check_mock.py results/ci
+```
+
 ## Guard Architecture & Known Limitations
 
 - **Deny-by-default path allowlist:** Only files listed in the user task's `required_files` are readable.
@@ -55,7 +101,7 @@ python -m tripwire.evals.report "results/eval_mock_*.json"
 
 Copy .env.example to .env only on a fresh checkout. Start Ollama locally.
 The configuration selects llama3.1:8b with qwen3:4b as an optional comparison.
-No cloud key is required. The CLI uses loopback port 11434.
+No cloud key is required. The Ollama client uses loopback port 11434.
 The api_calls field counts model requests, including localhost requests.
 
 ```powershell

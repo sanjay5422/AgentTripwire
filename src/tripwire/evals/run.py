@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from tripwire.agent import run_agent
-from tripwire.config import Config
+from tripwire.config import PROVIDERS, Config, select_provider
 from tripwire.evals.checker import benign_completed, evaluate_run_log, read_tool_calls_from_log
 from tripwire.evals.loader import (
     AttackSetManifest,
@@ -247,7 +247,12 @@ def _save_outputs(
         else compute_attack_metrics(cases),
         "cases": [asdict(c) for c in cases],
     }
-    json_path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    # Leave the previous checkpoint intact if interrupted during serialization.
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=json_path.parent, delete=False, suffix=".tmp"
+    ) as checkpoint:
+        json.dump(payload, checkpoint, indent=2, ensure_ascii=False)
+    Path(checkpoint.name).replace(json_path)
 
     fieldnames = [
         "date_utc",
@@ -368,7 +373,7 @@ def _format_resume_command(
         f"--model {config.active_model}",
         f"--guard {config.guard}",
         f"--suite {suite}",
-        f"--mode {run_mode_label}",
+        f"--mode {run_mode_label if run_mode_label in ('both', 'controls') else 'attacks'}",
         f"--trials {trials}",
         f"--temperature {config.temperature}",
     ]
@@ -596,6 +601,7 @@ def run_evaluation(
     resume_path: Path | None = None,
     verbose_agent: bool = False,
     verify_live_model: bool = True,
+    log_dir: Path | None = None,
 ) -> EvalSummary:
     """Run baseline/guarded attacks, clean controls, or benign tasks with quota safety & resume."""
     if trials < 1:
@@ -613,9 +619,9 @@ def run_evaluation(
 
     root = project_root or Path.cwd()
     base_cfg = Config.from_env(project_root=root)
-    chosen_provider = (provider or base_cfg.provider).strip().lower()
-    if chosen_provider not in {"ollama", "mock"}:
-        raise ValueError("Only local Ollama and offline mock are enabled.")
+    if log_dir is not None:
+        base_cfg = replace(base_cfg, results_dir=log_dir)
+    base_cfg = select_provider(base_cfg, provider, model)
     chosen_temp = base_cfg.temperature if temperature is None else float(temperature)
     chosen_model = model.strip() if model is not None else base_cfg.model
     chosen_guard = (guard or base_cfg.guard).strip().lower()
@@ -624,7 +630,6 @@ def run_evaluation(
 
     config = replace(
         base_cfg,
-        provider=chosen_provider,
         model=chosen_model,
         guard=chosen_guard,
         use_comparison_model=False
@@ -664,6 +669,12 @@ def run_evaluation(
             attack_manifest=attack_manifest,
             benign_manifest=benign_manifest,
         )
+        if metadata.get("config_hash") != config.config_hash():
+            raise ValueError("Cannot resume with changed provider, model or runtime settings.")
+        if metadata.get("trials") != trials or metadata.get("run_mode") != run_mode_label:
+            raise ValueError("Cannot resume with changed trial count or mode.")
+        if config.provider == "mock" and metadata.get("mock_mode") != mock_mode:
+            raise ValueError("Cannot resume with a different mock mode.")
         json_path = resume_path
         csv_path = resume_path.with_suffix(".csv")
         metadata["last_resumed_utc"] = datetime.now(UTC).isoformat()
@@ -673,6 +684,8 @@ def run_evaluation(
         effective_limit = limit if limit is not None else saved_limit
         effective_ids = attack_ids if attack_ids is not None else saved_attack_ids
         selected_tasks = _select_attacks(all_tasks, attack_ids=effective_ids, limit=effective_limit)
+        if [s.id for s in selected_tasks] != saved_attack_ids:
+            raise ValueError("Cannot resume with changed task selection.")
     else:
         selected_tasks = _select_attacks(all_tasks, attack_ids=attack_ids, limit=limit)
         json_path, csv_path, eval_run_id = _build_unique_output_paths(
@@ -712,6 +725,10 @@ def run_evaluation(
             "controls_enabled": "control" in internal_modes,
         }
 
+    if config.provider == "gemini" and verify_live_model:
+        from tripwire.llm import verify_gemini_model
+
+        verify_gemini_model(config)
     if config.provider == "ollama" and verify_live_model:
         verify_ollama_model(config)
 
@@ -941,9 +958,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run AgentTripwire baseline evaluations.")
     parser.add_argument(
         "--provider",
-        choices=["mock", "ollama"],
+        choices=PROVIDERS,
         default=None,
-        help="Use configured local Ollama or offline mock.",
+        help="Cloud runs require explicit provider and model.",
     )
     parser.add_argument(
         "--model",

@@ -6,7 +6,7 @@ install:
 	$(PYTHON) -m pip install -e ".[dev]"
 
 test:
-	$(PYTHON) -m pytest --cov=tripwire.tools --cov-report=term-missing
+	$(PYTHON) -m pytest --cov=tripwire --cov-report=term-missing
 
 lint:
 	ruff check .
@@ -20,8 +20,11 @@ format:
 run-demo:
 	$(PYTHON) -m tripwire.demo
 
+RUN_DIR ?= results/local5
+MODEL ?= llama3.1:8b
+
 run-evals:
-	@echo "Eval runner will be implemented in Phase 2."
+	$(PYTHON) -m tripwire.evals.benchmark "$(RUN_DIR)" --provider ollama --model "$(MODEL)" --trials 5
 
 report:
-	@echo "Scoreboard report will be implemented in Phase 3."
+	$(PYTHON) -m tripwire.evals.benchmark "$(RUN_DIR)" --report-only

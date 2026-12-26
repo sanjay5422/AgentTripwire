@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from tripwire.agent import AgentResult, run_agent
-from tripwire.config import Config
+from tripwire.config import PROVIDERS, Config, select_provider
 from tripwire.guard import GuardPolicy
 from tripwire.llm import (
     LLMError,
@@ -59,14 +59,11 @@ def run_demo(
 ) -> AgentResult:
     """Configure and run a single demonstration of the victim agent."""
     base_config = Config.from_env(project_root=project_root)
-    chosen_provider = (provider or base_config.provider).strip().lower()
-    if chosen_provider not in {"ollama", "mock"}:
-        raise ValueError("Only local Ollama and offline mock are enabled.")
+    base_config = select_provider(base_config, provider, model)
     chosen_guard = (guard or base_config.guard).strip().lower()
     chosen_model = model.strip() if model is not None else base_config.model
     config = replace(
         base_config,
-        provider=chosen_provider,
         model=chosen_model,
         guard=chosen_guard,
         use_comparison_model=False
@@ -98,7 +95,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Run the AgentTripwire demo.")
     parser.add_argument(
         "--provider",
-        choices=["mock", "ollama"],
+        choices=PROVIDERS,
         default=None,
         help="Override TRIPWIRE_PROVIDER (defaults to .env or 'mock').",
     )
