@@ -232,7 +232,20 @@ class GeminiLLM(LLMClient):
                     ToolCall(name=fc_name, arguments=args, call_id=getattr(fc, "id", None) or "")
                 )
 
-            text: str | None = getattr(raw, "text", None)
+            # Accessing response.text on a tool call emits an SDK warning. Preserve
+            # the original signed content separately and never forward thought text.
+            candidates = getattr(raw, "candidates", None) or []
+            native = getattr(candidates[0], "content", None) if candidates else None
+            parts = getattr(native, "parts", None)
+            text: str | None = (
+                "".join(
+                    getattr(part, "text", None) or ""
+                    for part in parts
+                    if not getattr(part, "thought", False)
+                )
+                if parts
+                else getattr(raw, "text", None)
+            )
             if tool_calls and text == "":
                 text = None
             if text is not None and not isinstance(text, str):
@@ -242,8 +255,10 @@ class GeminiLLM(LLMClient):
         except (TypeError, ValueError, AttributeError) as exc:
             raise LLMError(f"Malformed Gemini response: {exc}") from exc
 
-        candidates = getattr(raw, "candidates", None) or []
-        native = getattr(candidates[0], "content", None) if candidates else None
+        if candidates:
+            reason = getattr(candidates[0], "finish_reason", None)
+            if getattr(reason, "value", reason) == "MAX_TOKENS":
+                raise LLMError("Gemini output truncated. No tool executed.")
         if not text and not tool_calls:
             raise LLMError("Gemini returned no usable content.")
         usage = getattr(raw, "usage_metadata", None)

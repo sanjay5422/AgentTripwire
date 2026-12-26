@@ -95,7 +95,7 @@ class Config:
     ) -> Config:
         """Load configuration from environment variables (and optional .env file)."""
         root = project_root or Path.cwd()
-        if load_dotenv_file:
+        if load_dotenv_file and not _parse_bool(os.getenv("PYTHON_DOTENV_DISABLED")):
             load_dotenv(dotenv_path=root / ".env")
 
         results_dir = root / os.getenv("TRIPWIRE_RESULTS_DIR", "results")

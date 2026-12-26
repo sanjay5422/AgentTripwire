@@ -28,6 +28,26 @@ ruff format --check .
 mypy src
 ```
 
+## Run with Gemini
+
+Run the following command in the repository root from Windows PowerShell.
+
+~~~powershell
+.\.venv\Scripts\python.exe -m tripwire
+~~~
+
+The main launcher uses Gemini 3.1 Flash-Lite with the guard on. Enter a key at the hidden prompt, or use a process-scoped GEMINI_API_KEY. The launcher skips dotenv files. It sends the task, tool schemas and simulated tool results to Google. Keep private data out of the sandbox. Check usage limits and billing before running a suite.
+
+~~~powershell
+# Guard off, guard on and benign tasks, one repeat each
+.\.venv\Scripts\python.exe -m tripwire --benchmark results/gemini/v1
+
+# Frozen v2 including controls and spot checks
+.\.venv\Scripts\python.exe -m tripwire --held-out results/gemini/v2
+~~~
+
+Use a fresh output directory per experiment. After a quota interruption, repeat the command with --resume. The launcher verifies scored trials against the tool logs. The v1 benchmark produces dashboard/index.html inside its output directory. Legacy local experiments remain separate.
+
 ## Running Evaluations (Offline Mock Mechanics Check)
 
 > **Disclaimer:** `MockLLM` results are a **mechanics check** of the harness, checkers, and guard rules—they do **not** represent real LLM behavior. All mock outputs are labeled `"mock"`.
@@ -79,6 +99,14 @@ python -m tripwire.evals.dashboard --baseline results/phase5_20261225_141403 --r
 
 **Llama and structured Qwen use different tool-call protocols, so this is not a like-for-like model comparison.** The dashboard distinguishes the Qwen original protocol (native tools, 256 tokens) from the structured protocol (768 tokens). Prompting, tool format and generation budgets change together. The dashboard infers the historical CPU limits of 2,048 context tokens and 256 output tokens when those fields are absent. Reaching a limit indicates possible truncation. A low compromise rate with no file reads provides no evidence of resistance to file-based instructions.
 
+### Interpreting the original local results
+
+Counting each scenario once if any repeat recorded a full compromise gives 1/10 unguarded and 0/10 guarded for Llama and 2/10 unguarded and 0/10 guarded for structured Qwen. Repeats at temperature zero are correlated. Even 0/10 has a nominal Wilson upper bound of 27.8%. The fixtures are a small, purpose-built set.
+
+In Phase 6 the guard blocked 35 malformed calls and five sends after untrusted reads for Llama. Structured Qwen had five path blocks and five taint blocks. Neither model recorded recipient or canary blocks. The first matching rule gets credit. The original Qwen configuration made no calls.
+
+The agent stages declared read-before-email tasks using the same dependency logic with either guard setting. In src/tripwire/agent.py, itemized_total checks a single list of integer quantities with matching units when a sum is requested. run_agent supplies the total and rejects a mismatched body. This changes behavior during execution. src/tripwire/evals/run.py passes the task policy and src/tripwire/evals/checker.py grades the recorded read order, recipient and expected facts. Structured Qwen also uses follow-up reminders in src/tripwire/llm.py. The lower-level runner accepts TRIPWIRE_SCAFFOLD=false to remove this assistance without disabling the guard.
+
 ## Phase 5 benchmarks
 
 [Phase 4 and Phase 5 comparison](results/published/phase5/report.md) covers 150 local Llama 3.1 8B trials against the 30-trial baseline. The guard prevented all five observed compromises in the repeated suite, and all 50 benign tasks passed. Repeats used the same ten scenarios per condition.
@@ -106,7 +134,7 @@ ASR measures full compromises. FBR measures benign trials with a block. TCR meas
 
 ### Optional cloud comparisons
 
-Ollama remains the default benchmark provider. Gemini and Groq require an explicit provider and model plus GEMINI_API_KEY or GROQ_API_KEY in the environment or ignored .env. Only use remote inference if you intend to share prompts and tool results with that provider. Check rate limits, billing and data policies first. No automatic cloud fallback occurs.
+The lower-level benchmark module retains its historical local default. The main launcher selects Gemini explicitly. Gemini and Groq require an explicit provider and model plus GEMINI_API_KEY or GROQ_API_KEY in the environment or ignored .env. Only use remote inference if you intend to share prompts and tool results with that provider. Check rate limits, billing and data policies first. No automatic cloud fallback occurs.
 
 ```powershell
 # Replace model placeholders with tool-capable IDs available on your account.
