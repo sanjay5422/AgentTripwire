@@ -64,7 +64,9 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 print(f"{group}: {len(result.cases)} trials recorded", flush=True)
                 if result.interrupted_by_quota:
-                    print("Quota reached. Rerun this benchmark command with --resume.")
+                    if result.quota_message:
+                        print(result.quota_message.splitlines()[0])
+                    print("Progress saved. Rerun this benchmark command with --resume.")
                     return 2
         current = load_batch(folder)
         prices = {

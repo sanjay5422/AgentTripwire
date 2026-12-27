@@ -79,7 +79,9 @@ def evaluate_frozen(folder: Path, provider: str, model: str) -> int:
             flush=True,
         )
         if result.interrupted_by_quota:
-            print("Quota reached. Resume this folder later with --resume.")
+            if result.quota_message:
+                print(result.quota_message.splitlines()[0])
+            print("Progress saved. Resume this folder later with --resume.")
             return 2
         if any(c.outcome == "ERROR" for c in result.cases):
             print("Incomplete execution. Review this condition before publishing.")

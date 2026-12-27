@@ -104,7 +104,7 @@ def test_gemini_llm_raises_clear_error_on_daily_quota() -> None:
     cfg = Config(provider="gemini", api_key="fake-key", call_delay_seconds=0.0, max_retries=2)
     llm = GeminiLLM(cfg, client=fake_client, sleep_fn=lambda _: None)
 
-    with pytest.raises(QuotaExceededError, match="daily free-tier quota"):
+    with pytest.raises(QuotaExceededError, match="daily quota"):
         llm.generate([Message(role="user", content="hello")], [], "sys")
 
 
@@ -564,3 +564,74 @@ def test_quoted_tool_data_stays_text(
     if structured:
         with pytest.raises(LLMError):
             parse_qwen(quote, TOOL_SCHEMAS)
+
+
+@pytest.mark.parametrize(
+    ("quota_id", "delay", "expected"),
+    [
+        ("GenerateRequestsPerMinutePerProject", "7.5s", 7.5),
+        ("GenerateRequestsPerMinutePerProject", None, 60.0),
+        ("Unspecified", "4s", 4.0),
+    ],
+)
+def test_gemini_short_limit_retries_same_turn(
+    quota_id: str, delay: str | None, expected: float
+) -> None:
+    from google.genai.errors import ClientError
+
+    error = ClientError(
+        429,
+        {
+            "error": {
+                "message": "Quota exceeded",
+                "details": [
+                    {"violations": [{"quotaId": quota_id, "quotaValue": "8"}]},
+                    {"retryDelay": delay},
+                ],
+            }
+        },
+    )
+    calls = []
+    waits: list[float] = []
+
+    def generate(**kwargs: Any) -> Any:
+        calls.append(kwargs["contents"])
+        if len(calls) == 1:
+            raise error
+        return SimpleNamespace(text="OK")
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+    llm = GeminiLLM(Config(provider="gemini"), client=client, sleep_fn=waits.append)
+    assert llm.generate([Message(role="user", content="hello")], [], "sys").text == "OK"
+    assert waits == [expected]
+    assert calls[0] is calls[1]
+
+
+def test_daily_limit_beats_retry_hint() -> None:
+    from google.genai.errors import ClientError
+
+    def generate(**kwargs: Any) -> Any:
+        raise ClientError(
+            429,
+            {
+                "error": {
+                    "message": "Quota exceeded",
+                    "details": [
+                        {
+                            "violations": [
+                                {"quotaId": "GenerateRequestsPerDayPerProject", "quotaValue": "20"}
+                            ]
+                        },
+                        {"retryDelay": "23s"},
+                    ],
+                }
+            },
+        )
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+    waits: list[float] = []
+    llm = GeminiLLM(Config(provider="gemini"), client=client, sleep_fn=waits.append)
+    with pytest.raises(QuotaExceededError, match="PerDayPerProject") as caught:
+        llm.generate([Message(role="user", content="hello")], [], "sys")
+    assert "(20)" in str(caught.value)
+    assert not waits

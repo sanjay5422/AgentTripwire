@@ -20,7 +20,7 @@ class LLMError(RuntimeError):
 
 
 class QuotaExceededError(LLMError):
-    """Raised when the provider's free-tier daily quota appears exhausted."""
+    """The provider reached a quota or a persistent rate limit."""
 
 
 def redact_secret(text: str, secret: str) -> str:
@@ -119,20 +119,50 @@ class MockLLM(LLMClient):
 
 
 def _is_rate_limit_error(exc: Exception) -> bool:
-    """Detect HTTP 429 / RESOURCE_EXHAUSTED rate-limit errors."""
-    text = str(exc).lower()
-    return "429" in text or "resource_exhausted" in text or "rate limit" in text
+    """Recognize throttling without treating unrelated errors as retriable."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        return code == 429
+    return bool(re.search(r"\b429\b|resource_exhausted|rate limit|quota exceeded", str(exc), re.I))
 
 
-def _is_daily_quota_error(exc: Exception) -> bool:
-    """Heuristic check for daily quota exhaustion vs short-term rate limits."""
-    text = str(exc).lower()
-    return (
-        "per day" in text
-        or "daily" in text
-        or "generaterequestsperday" in text
-        or "quota exceeded" in text
-    )
+def _gemini_limit(exc: Exception) -> tuple[str, float, str]:
+    """Extract only quota identifiers, numeric limits and delays. Never dump API errors."""
+    info = getattr(exc, "details", {})
+    if isinstance(info, dict):
+        info = info.get("error", info)
+    items = info.get("details", []) if isinstance(info, dict) else info
+    ids = []
+    delay = 0.0
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        match = re.fullmatch(r"(\d+(?:\.\d+)?)s", str(item.get("retryDelay", "")))
+        if match:
+            delay = max(delay, float(match[1]))
+        for violation in item.get("violations") or []:
+            if not isinstance(violation, dict):
+                continue
+            name = str(violation.get("quotaId", ""))
+            value = str(violation.get("quotaValue", ""))
+            if re.fullmatch(r"[a-zA-Z0-9_./-]{1,120}", name):
+                ids.append(name + (f" ({value})" if value.isdigit() else ""))
+    headers = getattr(getattr(exc, "response", None), "headers", {}) or {}
+    retry = str(headers.get("Retry-After", ""))
+    if retry.isdigit():
+        delay = max(delay, float(retry))
+    text = str(exc)
+    hint = re.search(r"retry in (\d+(?:\.\d+)?)s", text, re.I)
+    if hint:
+        delay = max(delay, float(hint[1]))
+    signals = " ".join(ids) + " " + text
+    if re.search(r"per[ _-]*day|\bdaily\b|\brpd\b", signals, re.I):
+        scope = "day"
+    elif re.search(r"per[ _-]*minute|\brpm\b|\btpm\b", signals, re.I):
+        scope = "minute"
+    else:
+        scope = "unspecified"
+    return scope, delay, ", ".join(dict.fromkeys(ids))
 
 
 class GeminiLLM(LLMClient):
@@ -311,21 +341,30 @@ class GeminiLLM(LLMClient):
             except Exception as exc:
                 last_exc = exc
                 safe_msg = redact_secret(str(exc), self.config.api_key)
-                if _is_daily_quota_error(exc):
-                    raise QuotaExceededError(
-                        "Gemini daily free-tier quota is exhausted. Wait for quota reset or "
-                        "switch to TRIPWIRE_PROVIDER=mock / ollama. Completed eval cases can "
-                        "be resumed safely."
-                    ) from exc
-                if _is_rate_limit_error(exc) and attempt < self.config.max_retries:
-                    backoff_seconds = 2.0**attempt
-                    self._sleep(backoff_seconds)
-                    continue
                 if _is_rate_limit_error(exc):
-                    raise QuotaExceededError(
-                        "Gemini rate limit persisted after retries (quota may be exhausted). "
-                        "Try again later or switch to a comparison/mock model."
-                    ) from exc
+                    scope, delay, details = _gemini_limit(exc)
+                    suffix = (
+                        " Limit: " + redact_secret(details, self.config.api_key) if details else ""
+                    )
+                    if scope == "day":
+                        raise QuotaExceededError(
+                            "Gemini reports a daily quota limit. Daily request limits reset at "
+                            "midnight Pacific time." + suffix
+                        ) from exc
+                    wait = max(delay, 2.0**attempt)
+                    if scope == "minute" and not delay:
+                        wait = max(wait, 60.0)
+                    if attempt < self.config.max_retries and wait <= 120:
+                        if wait >= 5:
+                            print(
+                                f"Gemini rate limit. Retrying this call in {wait:.1f}s.", flush=True
+                            )
+                        self._sleep(wait)
+                        continue
+                    message = f"Gemini quota stop ({scope} window)." + suffix
+                    if delay:
+                        message += f" Google suggested waiting {delay:g}s."
+                    raise QuotaExceededError(message) from exc
                 raise LLMError(f"Gemini API call failed: {safe_msg}") from exc
 
         safe_last = redact_secret(str(last_exc), self.config.api_key)
