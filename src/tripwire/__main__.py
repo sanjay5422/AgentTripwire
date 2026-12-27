@@ -8,12 +8,26 @@ import os
 import sys
 from pathlib import Path
 
+from dotenv import dotenv_values
+
 from tripwire.demo import DEFAULT_DEMO_TASK, run_demo
 from tripwire.evals import benchmark
 from tripwire.evals.dashboard import build
 from tripwire.llm import LLMError, redact_secret
 
 MODEL = "gemini-3.1-flash-lite"
+KEY_FILE = Path(".env.gemini")
+
+
+def _gemini_key() -> str:
+    """Read just the project key without importing unrelated provider settings."""
+    override = os.environ.get("GEMINI_API_KEY", "").strip()
+    if override:
+        return override
+    if not KEY_FILE.is_file():
+        return ""
+    values = dotenv_values(KEY_FILE, encoding="utf-8-sig", interpolate=False)
+    return (values.get("GEMINI_API_KEY") or "").strip()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -49,7 +63,13 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("Choose a fresh directory or use --resume")
     if os.getenv("GOOGLE_GEMINI_BASE_URL") or os.getenv("GOOGLE_GENAI_USE_VERTEXAI"):
         parser.error("Remove endpoint overrides to run the Gemini Developer API")
-    secret = os.environ.get("GEMINI_API_KEY", "").strip()
+    try:
+        secret = _gemini_key()
+    except (OSError, UnicodeError):
+        print(
+            "Cannot read .env.gemini. Check file permissions and UTF-8 encoding.", file=sys.stderr
+        )
+        return 2
     if not secret and sys.stdin is not None and sys.stdin.isatty():
         print("Paste your Gemini API key and press Enter. Nothing will appear as you type.")
         if sys.platform == "win32":
@@ -123,6 +143,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0 if result.stopped_reason == "completed" else 1
     except (LLMError, ValueError, OSError) as exc:
+        if "401 UNAUTHENTICATED" in str(exc) or "API_KEY_INVALID" in str(exc):
+            source = (
+                "the GEMINI_API_KEY environment variable"
+                if previous["GEMINI_API_KEY"]
+                else (".env.gemini" if KEY_FILE.is_file() else "the hidden prompt")
+            )
+            print(
+                f"Google rejected the key from {source}. Check or replace it in Google AI Studio.",
+                file=sys.stderr,
+            )
+            return 1
         print("Gemini run stopped. " + redact_secret(str(exc), secret))
         return 1
     finally:

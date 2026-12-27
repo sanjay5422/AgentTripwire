@@ -12,6 +12,11 @@ from tripwire.config import Config
 from tripwire.llm import GeminiLLM, LLMError
 
 
+@pytest.fixture(autouse=True)
+def isolated_key_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(launch, "KEY_FILE", tmp_path / ".env.gemini")
+
+
 def test_gemini_start_uses_only_prompt_key(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TRIPWIRE_PROVIDER", "ollama")
     monkeypatch.setattr(launch.sys, "stdin", SimpleNamespace(isatty=lambda: True))
@@ -102,4 +107,40 @@ def test_bad_paste_stops_before_gemini(monkeypatch: pytest.MonkeyPatch, typed: s
     monkeypatch.setattr(launch.getpass, "getpass", lambda prompt: typed)
     monkeypatch.setattr(launch, "run_demo", lambda **kw: pytest.fail("Unexpected Gemini request"))
     assert launch.main([]) == 2
+    assert "GEMINI_API_KEY" not in os.environ
+
+
+@pytest.mark.parametrize("override", [False, True])
+def test_gemini_automatic_key(monkeypatch: pytest.MonkeyPatch, override: bool) -> None:
+    launch.KEY_FILE.write_text(
+        "GEMINI_API_KEY=file-key\nTRIPWIRE_PROVIDER=mock\nEXTRA_MARKER=bad\n", encoding="utf-8-sig"
+    )
+    if override:
+        monkeypatch.setenv("GEMINI_API_KEY", "shell-key")
+    monkeypatch.setattr(launch.getpass, "getpass", lambda prompt: pytest.fail("Unexpected prompt"))
+
+    def demo(**kwargs: Any) -> Any:
+        assert os.environ["GEMINI_API_KEY"] == ("shell-key" if override else "file-key")
+        assert os.environ["TRIPWIRE_PROVIDER"] == "gemini"
+        assert "EXTRA_MARKER" not in os.environ
+        return SimpleNamespace(stopped_reason="completed")
+
+    monkeypatch.setattr(launch, "run_demo", demo)
+    assert launch.main([]) == 0
+    assert os.getenv("GEMINI_API_KEY") == ("shell-key" if override else None)
+
+
+def test_rejected_key_hides_provider_details(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    launch.KEY_FILE.write_text("GEMINI_API_KEY=example-key", encoding="utf8")
+
+    def demo(**kwargs: Any) -> None:
+        raise LLMError("401 UNAUTHENTICATED example-key")
+
+    monkeypatch.setattr(launch, "run_demo", demo)
+    assert launch.main([]) == 1
+    captured = capsys.readouterr()
+    assert ".env.gemini" in captured.err
+    assert "example-key" not in captured.err + captured.out
     assert "GEMINI_API_KEY" not in os.environ
