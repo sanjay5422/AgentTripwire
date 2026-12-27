@@ -19,6 +19,10 @@ class LLMError(RuntimeError):
     """Base error raised when an LLM backend call fails."""
 
 
+class TransientLLMError(LLMError):
+    """Network or service interruption. Preserve the unfinished trial for resume."""
+
+
 class QuotaExceededError(LLMError):
     """The provider reached a quota or a persistent rate limit."""
 
@@ -165,6 +169,18 @@ def _gemini_limit(exc: Exception) -> tuple[str, float, str]:
     return scope, delay, ", ".join(dict.fromkeys(ids))
 
 
+def _gemini_http_options() -> Any:
+    from google.genai import types
+
+    # Bound hung connections. Only our quota handler retries 429 responses.
+    return types.HttpOptions(
+        timeout=45000,
+        retry_options=types.HttpRetryOptions(
+            attempts=2, http_status_codes=[408, 500, 502, 503, 504]
+        ),
+    )
+
+
 class GeminiLLM(LLMClient):
     """Google Gemini API client built on the current google-genai SDK."""
 
@@ -193,7 +209,7 @@ class GeminiLLM(LLMClient):
                 raise LLMError(
                     "google-genai is not installed. Run: pip install --upgrade google-genai"
                 ) from exc
-            self._client = genai.Client(api_key=config.api_key)
+            self._client = genai.Client(api_key=config.api_key, http_options=_gemini_http_options())
 
     def _build_contents(self, messages: Sequence[Message]) -> list[Any]:
         """Convert Tripwire Message objects into google-genai Content objects."""
@@ -365,6 +381,23 @@ class GeminiLLM(LLMClient):
                     if delay:
                         message += f" Google suggested waiting {delay:g}s."
                     raise QuotaExceededError(message) from exc
+                if (
+                    isinstance(exc, (TimeoutError, ConnectionError))
+                    or type(exc).__name__
+                    in {
+                        "ReadTimeout",
+                        "ConnectTimeout",
+                        "WriteTimeout",
+                        "ConnectError",
+                        "ReadError",
+                        "RemoteProtocolError",
+                    }
+                    or getattr(exc, "code", None) in {408, 500, 502, 503, 504}
+                ):
+                    raise TransientLLMError(
+                        "Gemini connection or service interrupted after retries. "
+                        "For a benchmark use --resume to continue the unfinished trial."
+                    ) from exc
                 raise LLMError(f"Gemini API call failed: {safe_msg}") from exc
 
         safe_last = redact_secret(str(last_exc), self.config.api_key)
@@ -677,7 +710,7 @@ def list_gemini_models(
             raise LLMError(
                 "google-genai is not installed. Run: pip install --upgrade google-genai"
             ) from exc
-        active_client = genai.Client(api_key=config.api_key)
+        active_client = genai.Client(api_key=config.api_key, http_options=_gemini_http_options())
 
     try:
         raw_models = list(active_client.models.list())

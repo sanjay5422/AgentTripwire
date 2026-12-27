@@ -36,6 +36,7 @@ from tripwire.llm import (
     LLMClient,
     LLMError,
     QuotaExceededError,
+    TransientLLMError,
     create_llm_client,
     redact_secret,
     verify_ollama_model,
@@ -804,6 +805,9 @@ def run_evaluation(
                             verbose=verbose_agent,
                             guard_policy=policy,
                         )
+                    except TransientLLMError:
+                        _save_outputs(json_path, csv_path, metadata, cases)
+                        raise
                     except QuotaExceededError as exc:
                         safe_exc = redact_secret(str(exc), config.api_key)
                         resume_cmd = _format_resume_command(

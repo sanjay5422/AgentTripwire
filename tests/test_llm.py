@@ -635,3 +635,19 @@ def test_daily_limit_beats_retry_hint() -> None:
         llm.generate([Message(role="user", content="hello")], [], "sys")
     assert "(20)" in str(caught.value)
     assert not waits
+
+
+def test_gemini_timeout_is_resumable() -> None:
+    from tripwire.llm import TransientLLMError, _gemini_http_options
+
+    options = _gemini_http_options()
+    assert options.timeout == 45000
+    assert 429 not in options.retry_options.http_status_codes
+
+    def generate(**kwargs: Any) -> None:
+        raise TimeoutError("timed out")
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content=generate))
+    llm = GeminiLLM(Config(provider="gemini"), client=client)
+    with pytest.raises(TransientLLMError, match="resume"):
+        llm.generate([Message(role="user", content="hello")], [], "sys")
