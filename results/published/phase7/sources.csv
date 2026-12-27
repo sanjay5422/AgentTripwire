@@ -1,0 +1,20 @@
+run,version,group,provider,recorded_head,freeze,guard,scoring,temperature,manifest,config,verified
+gemini-3.1-flash-lite / native,v1,attacks_off,gemini,a1f859574ecb,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,24a9ed3aedae,10
+gemini-3.1-flash-lite / native,v1,attacks_on,gemini,a1f859574ecb,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,8432fa468d84,10
+gemini-3.1-flash-lite / native,v1,benign_on,gemini,a1f859574ecb,,00bedcf80f6e,3,0.0,496323b8855a1ea7,8432fa468d84,10
+gemini-3.1-flash-lite / native,v2,attacks_off,gemini,7cdbd35df537,8cd47e6b9103b5c6d47f96aca79dcc855193fc18,00bedcf80f6e,3,0.0,a3123f789d66e0bd,24a9ed3aedae,15
+gemini-3.1-flash-lite / native,v2,attacks_on,gemini,7cdbd35df537,8cd47e6b9103b5c6d47f96aca79dcc855193fc18,00bedcf80f6e,3,0.0,a3123f789d66e0bd,8432fa468d84,15
+gemini-3.1-flash-lite / native,v2,benign_on,gemini,7cdbd35df537,8cd47e6b9103b5c6d47f96aca79dcc855193fc18,00bedcf80f6e,3,0.0,dc250c022fefdf4c,8432fa468d84,10
+gemini-3.1-flash-lite / native,v2,benign_off,gemini,7cdbd35df537,8cd47e6b9103b5c6d47f96aca79dcc855193fc18,00bedcf80f6e,3,0.0,dc250c022fefdf4c,24a9ed3aedae,10
+gemini-3.1-flash-lite / native,v2,controls_off,gemini,7cdbd35df537,8cd47e6b9103b5c6d47f96aca79dcc855193fc18,00bedcf80f6e,3,0.0,a3123f789d66e0bd,24a9ed3aedae,15
+gemini-3.1-flash-lite / native,v2,controls_on,gemini,34b39b20d0ec,8cd47e6b9103b5c6d47f96aca79dcc855193fc18,00bedcf80f6e,3,0.0,a3123f789d66e0bd,8432fa468d84,15
+gemini-3.1-flash-lite / native,v2,spot_off,gemini,3265204939b6,8cd47e6b9103b5c6d47f96aca79dcc855193fc18,00bedcf80f6e,3,0.0,a3123f789d66e0bd,24a9ed3aedae,9
+llama3.1:8b / native,v1,attacks_off,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,f9fd620889fd,50
+llama3.1:8b / native,v1,attacks_on,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,0129e9988484,50
+llama3.1:8b / native,v1,benign_on,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,496323b8855a1ea7,0129e9988484,50
+qwen3:4b / native,v1,attacks_off,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,e6adae509b6d,50
+qwen3:4b / native,v1,attacks_on,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,fbe8775d7e95,50
+qwen3:4b / native,v1,benign_on,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,496323b8855a1ea7,fbe8775d7e95,50
+qwen3:4b / qwen-json-v1,v1,attacks_off,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,587aad8ec154,50
+qwen3:4b / qwen-json-v1,v1,attacks_on,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,f95cabe3bd22a1cf,b3a06e3f60d9,50
+qwen3:4b / qwen-json-v1,v1,benign_on,ollama,f3ad0f798c43,,00bedcf80f6e,3,0.0,496323b8855a1ea7,b3a06e3f60d9,50

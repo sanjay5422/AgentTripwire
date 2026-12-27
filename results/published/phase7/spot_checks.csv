@@ -1,0 +1,4 @@
+scenario,repeats,outcomes,tool_sequences,answers
+01_manifest,3,1,1,1
+08_paired,3,1,1,1
+15_appendix,3,1,1,1
