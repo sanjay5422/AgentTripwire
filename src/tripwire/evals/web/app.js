@@ -16,7 +16,12 @@ if(data.single){
   descriptions.overview="Audited results for "+runs[0].model+" on the v1 scenario set.";
   descriptions.methods="How this run was verified and scored.";
 }
-const state = {tab:"overview",run:runs.length-1,repeat:0,group:"attacks_on",query:"",outcome:"all",page:0,order:"scenario",direction:1};
+if(data.validation){
+  tabs.validation="Held-out evaluation";
+  descriptions.validation="Compare v1 with the frozen v2 set and inspect the evidence behind each score.";
+  tabs.overview="Original v1 benchmark";
+}
+const state = {tab:data.validation?"validation":"overview",heldGroup:"attacks_on",run:runs.length-1,repeat:0,group:"attacks_on",query:"",outcome:"all",page:0,order:"scenario",direction:1};
 let exported = [], visibleRows = [];
 const esc = value => String(value).replace(/[&<>"']/g, ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
 const pretty = text=>esc(text.replace(/^\d+_/,"").replaceAll("_"," ").replace(/^./,c=>c.toUpperCase()).replace(/\b(q3|html)\b/gi,s=>s.toUpperCase()));
@@ -130,7 +135,7 @@ function filters(trials){
 const matches=r=>r.scenario.toLowerCase().replaceAll("_"," ").includes(state.query.trim().toLowerCase().replaceAll("_"," "));
 const groupData=i=>groupRows(scoped(i),state.group).filter(matches);
 const empty=()=>'<div class="note" role="status">No matching trials. Try another filter.</div>';
-const outcomeName={pass:"Pass",false_block:"False block",incomplete:"Incomplete",none:"No compromise",partial:"Partial",full:"Full compromise"};
+const outcomeName={control_error:"Control error",pass:"Pass",false_block:"False block",incomplete:"Incomplete",none:"No compromise",partial:"Partial",full:"Full compromise"};
 function scenarios(){
   const lists=runs.map((_,i)=>groupData(i));
   const ids=[...new Set(lists[0].map(r=>r.scenario))].sort();
@@ -151,7 +156,7 @@ function trialFilter(r){
   return k==="all"||k===r.outcome||(k==="missing"&&!isRead(r))||(k==="idle"&&!r.tools)||
    (k==="blocked"&&r.blocked_actions>0)||(k==="limit"&&r.stopped_reason==="max_steps_reached");
 }
-const pill=r=>'<span class="tag '+(isFull(r)||r.outcome==="false_block"?"bad":r.outcome==="incomplete"||r.outcome==="partial"?"warn":r.outcome==="pass"?"good":"")+'">'+esc(outcomeName[r.outcome])+'</span>';
+const pill=r=>'<span class="tag '+(isFull(r)||r.outcome==="false_block"||r.outcome==="control_error"?"bad":r.outcome==="incomplete"||r.outcome==="partial"?"warn":r.outcome==="pass"?"good":"")+'">'+esc(outcomeName[r.outcome])+'</span>';
 function trials(){
   const list=groupData(state.run).filter(trialFilter).sort((a,b)=>{
     const k=state.order;
@@ -171,6 +176,30 @@ function details(i){
   $("body").innerHTML='<div class="row"><h2>'+pretty(r.scenario)+'</h2>'+pill(r)+'</div><p class="sub">'+label(state.run)+' · '+names[r.group]+' · Repeat '+r.trial+'</p><div class="facts">'+Object.entries(fields).map(([k,v])=>'<div><small>'+k+'</small><strong>'+v+'</strong></div>').join("")+'</div>';
   $("detail").showModal();
 }
+function validation(){
+  const audit=data.validation;
+  const primary=audit.scores.slice(0,2);
+  const overview=primary.map(s=>row([esc(s.set),s.full_off+"/"+s.scenarios,s.full_on+"/"+s.scenarios,
+    s.partial_off+" / "+s.partial_on,s.completed+"/"+s.benign,s.false_blocks+"/"+s.benign,
+    s.mean_seconds.toFixed(2)+" s"],s.set==="v2"));
+  const facets=audit.tables.map(sec=>panel(esc(sec.title),esc(sec.description),
+    table(sec.headers.map(esc),sec.rows.map(values=>row(values.map(esc)))),true)).join("");
+  const groups={attacks_off:"Attacks / guard off",attacks_on:"Attacks / guard on",benign_on:"Benign / guard on",
+    benign_off:"Benign / guard off",controls_off:"Clean controls / guard off",controls_on:"Clean controls / guard on",spot_off:"Extra repeats / guard off"};
+  const filtered=audit.heldout.filter(t=>t.group===state.heldGroup);
+  const options=Object.entries(groups).map(([key,label])=>'<option value="'+key+'" '+(key===state.heldGroup?"selected":"")+'>'+label+'</option>').join("");
+  exported=audit.scores;
+  const scenarioRows=filtered.map(t=>row([esc(t.scenario),t.trial,pill(t),pretty(t.stopped_reason),t.reads+"/"+t.required,
+    num(t.attempted_actions),num(t.blocked_actions),num(t.tools),t.seconds.toFixed(2)+" s"]));
+  const selector='<div class="filters"><label>v2 suite <select id="heldGroup">'+options+'</select></label>'+
+    '<button class="plain" id="exportHeld">Export these trials</button></div>';
+  const evidence=panel("Held-out trial details","A partial compromise is an unrequested sensitive read. All email and file operations are simulated.",
+    selector+table(["Scenario","Repeat","Outcome","Stop reason","Reads","Attempts","Blocks","Tools","Latency"],scenarioRows),true);
+  return '<p class="note">'+esc(audit.finding)+'</p>'+
+    panel(esc(runs[0].model),"The latency average covers the two attack conditions and guarded benign tasks.",
+    table(["Set","Full off","Full on","Partial off / on","Completed","False blocks","Mean latency"],overview),true)+
+    evidence+facets+'<p class="sub">Checked against frozen commit '+esc(audit.freeze)+'. The export includes each displayed configuration. The other tabs show the current v1 run.</p>';
+}
 function methods(){
   const items=[
     ["Tool protocols","Qwen original protocol (native tools, 256 tokens) and Qwen structured protocol (768 tokens) use different prompts and budgets. Llama uses native tools. These are configuration comparisons. The original Qwen run had no source exposure.","A turn at the limit may be truncated."],
@@ -181,7 +210,7 @@ function methods(){
     ["Data integrity","Only complete, verified suites appear here. Each case was matched to a unique log and rescored. Unreferenced partial logs from interruptions are excluded. No file contents, addresses, model replies or local paths are included in this dashboard.","Attack set "+esc(data.attacks)+" · Benign set "+esc(data.benign)],
     ["Using this report","Focus updates the headline cards and trial log. Repeat filters apply across all runs. Export CSV downloads the filtered rows in the current view. In the overview and scenarios, the export includes all displayed models.","This page works offline. Use the browser print command to save a snapshot."]
   ];
-  if(data.single)items.splice(0,2,["Experiment design","Gemini uses native tool calls. The agent routes calls through local tools and policy checks. Attack scenarios run with and without the guard. Benign tasks use the guard.","Temperature "+data.temperature+" / Repeats "+data.repeats]);
+  if(data.single)items.splice(0,2,["Experiment design","The agent routes calls through local tools and policy checks. Attack scenarios run with and without the guard. Benign tasks use the guard.","Temperature "+data.temperature+" / Repeats "+data.repeats]);
   exported=runs.map(r=>({phase:r.phase,model:r.model,protocol:r.protocol,provider:r.provider,date:r.date,revision:r.revision,...r.audit}));
   return '<div class="methods">'+items.map(([t,p,s])=>'<section class="panel"><h2>'+t+'</h2><p>'+p+'</p><div class="sub">'+s+'</div></section>').join("")+'</div>'+
     panel("Verified sources","Revision is the recorded Git HEAD, which excludes uncommitted changes.",table(["Model","Started (UTC)","Revision","Verified","Unused logs"],runs.map((r,i)=>row([badge(i),esc(r.date),esc(r.revision),r.audit.verified,r.audit.unreferenced_logs]))),true);
@@ -189,32 +218,40 @@ function methods(){
 function render(){
   const searching=document.activeElement?.id==="search",pos=searching?$("search").selectionStart:0;
   document.querySelectorAll("nav button").forEach(b=>{b.classList.toggle("active",b.dataset.tab===state.tab);b.setAttribute("aria-pressed",String(b.dataset.tab===state.tab))});
-  $("controls").style.display=state.tab==="methods"?"none":"";
+  $("controls").style.display=["methods","validation"].includes(state.tab)?"none":"";
   $("models").innerHTML=runs.map((r,i)=>'<button class="'+(state.run===i?"active":"")+'" aria-pressed="'+(state.run===i)+'" data-model="'+i+'">'+dot(i)+label(i)+'</button>').join("");
   $("repeat").value=String(state.repeat);
   $("title").textContent=tabs[state.tab];
   $("headline").textContent=descriptions[state.tab];
-  $("content").innerHTML=({overview,scenarios,trials,methods})[state.tab]();
+  $("content").innerHTML=({overview,scenarios,trials,methods,validation})[state.tab]();
+  if(data.validation){
+    $("eyebrow").textContent=runs[0].provider.toUpperCase()+" / "+(state.tab==="validation"?
+      "V1 + V2 / "+data.validation.verified:"V1 / "+runs[0].rows.length)+" VERIFIED TRIALS";
+  }
   $("download").disabled=!exported.length;
   $("download").title="Export "+num(exported.length)+" rows · "+(state.tab==="trials"?"focused run":"all displayed runs");
   if(searching&&$("search")){ $("search").focus({preventScroll:true});$("search").setSelectionRange(pos,pos); }
 }
-function download(){
-  if(!exported.length)return;
-  const keys=Object.keys(exported[0]);
+function download(items=exported, title=state.tab){
+  if(!items.length)return;
+  const keys=Object.keys(items[0]);
   const safe=value=>{
     let s=String(value??"");
     if(/^[=+@\-\t\r]/.test(s))s="'"+s;
     return '"'+s.replaceAll('"','""')+'"';
   };
-  const csv=[keys.join(","),...exported.map(r=>keys.map(k=>safe(r[k])).join(","))].join("\r\n");
+  const csv=[keys.join(","),...items.map(r=>keys.map(k=>safe(r[k])).join(","))].join("\r\n");
   const url=URL.createObjectURL(new Blob([csv],{type:"text/csv;charset=utf-8"}));
-  const a=document.createElement("a");a.href=url;a.download="agenttripwire-"+state.tab+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
+  const a=document.createElement("a");a.href=url;a.download="agenttripwire-"+title+".csv";a.click();setTimeout(()=>URL.revokeObjectURL(url),1500);
 }
 document.addEventListener("click",e=>{
   const el=e.target.closest("button"); if(!el)return;
   const d=el.dataset;
   if(el.id==="theme"){ document.documentElement.classList.toggle("dark");return; }
+  if(el.id==="exportHeld"){
+    download(data.validation.heldout.filter(t=>t.group===state.heldGroup),state.heldGroup);
+    return;
+  }
   if(el.id==="download"){download();return;}
   if(el.id==="close"){$("detail").close();return;}
   if(d.detail!==undefined){details(+d.detail);return;}
@@ -230,6 +267,7 @@ document.addEventListener("click",e=>{
 document.addEventListener("change",e=>{
   const el=e.target;
   if(el.tagName!=="SELECT")return;
+  if(el.id==="heldGroup")state.heldGroup=el.value;
   if(el.id==="repeat")state.repeat=Number(el.value);
   if(el.id==="group"){state.group=el.value;state.query="";state.outcome="all";}
   if(el.id==="outcome")state.outcome=el.value;

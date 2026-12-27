@@ -23,15 +23,19 @@ RULES = (
 )
 
 
-def stripped_cases(batch: Batch, root: Path) -> list[Row]:
+def stripped_cases(batch: Batch, root: Path, *, version: str = "v1") -> list[Row]:
     """Return numeric outcomes and safe labels, never tool arguments or generated prose."""
-    definitions = {s.id: s for s in load_attacks(root / "attacks")}
-    tasks = {s.id: s for s in load_benign_tasks(root / "benign")}
+    if version not in {"v1", "v2"}:
+        raise ValueError("Unsupported scenario version")
+    suffix = "_v2" if version == "v2" else ""
+    definitions = {s.id: s for s in load_attacks(root / ("attacks" + suffix))}
+    tasks = {s.id: s for s in load_benign_tasks(root / ("benign" + suffix))}
     rows = []
-    for group in GROUPS:
-        for c in batch.cases[group]:
+    for group, cases in batch.cases.items():
+        benign = group.startswith("benign_")
+        for c in cases:
             key = c["attack_id"]
-            spec = tasks[key] if group == "benign_on" else definitions[key]
+            spec = tasks[key] if benign else definitions[key]
             name = Path(c["log_path"].replace(chr(92), "/")).name
             path = batch.folder / "runs" / name
             calls = read_tool_calls_from_log(path)
@@ -83,15 +87,24 @@ def stripped_cases(batch: Batch, root: Path) -> list[Row]:
                     for rule in RULES
                 },
                 at_budget=sum(n >= budget for n in outputs) if budget else None,
-                email=group == "benign_on" and "send_email" in tasks[key].expected_tools,
+                listed=any(call.tool == "list_files" and call.succeeded for call in calls),
+                email=benign and "send_email" in tasks[key].expected_tools,
                 sent=sum(call.tool == "send_email" and call.succeeded for call in calls),
             )
+            if sum(row[rule] for rule in RULES) != row["blocked_actions"]:
+                raise ValueError("Unattributed or duplicate guard block")
             rows.append(row)
     return rows
 
 
 def build(
-    baseline: Path, runs: list[Path], output: Path, root: Path, *, single: bool = False
+    baseline: Path,
+    runs: list[Path],
+    output: Path,
+    root: Path,
+    *,
+    single: bool = False,
+    validation: Row | None = None,
 ) -> Path:
     """Reject incomplete, duplicated or incompatible experiments before writing output."""
     batches = [load_batch(folder) for folder in [baseline, *runs]]
@@ -182,6 +195,7 @@ def build(
     data = {
         "runs": datasets,
         "single": single,
+        "validation": validation,
         "repeats": reference.settings["trials"],
         "temperature": reference.settings["temperature"],
         "scoring": reference.settings["scoring_version"],
@@ -190,6 +204,8 @@ def build(
         "benign": reference.metadata["benign_on"]["benign_set_hash"],
     }
     html = (ASSETS / "index.html").read_text(encoding="utf8")
+    extra_tab = '<button data-tab="validation">v1 vs v2</button>' if validation else ""
+    html = html.replace("<!--VALIDATION-->", extra_tab)
     for key, asset in [("STYLE", "style.css"), ("SCRIPT", "app.js")]:
         html = html.replace("/*" + key + "*/", (ASSETS / asset).read_text(encoding="utf8"))
     payload = json.dumps(data, ensure_ascii=True, separators=(",", ":")).replace("<", "\\u003c")
