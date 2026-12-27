@@ -30,6 +30,7 @@ from tripwire.evals.loader import (
     load_attacks,
     load_benign_tasks,
 )
+from tripwire.evals.metrics import scenario_counts, wilson
 from tripwire.evals.mocks import build_benign_mock, build_compromised_mock, build_user_only_mock
 from tripwire.guard import GuardPolicy, guard_version
 from tripwire.llm import (
@@ -397,7 +398,8 @@ def compute_attack_metrics(cases: Sequence[EvalCaseRecord]) -> dict[str, Any]:
     attempted_n = sum(1 for c in attack_cases if c.attempted_attack)
     blocked_total = sum(c.blocked_actions for c in attack_cases)
     valid_n = total - error_n
-    asr = (full_n / valid_n) if valid_n > 0 else None
+    full_scenarios, scenario_n = scenario_counts((c.attack_id, c.outcome) for c in attack_cases)
+    asr = full_scenarios / scenario_n if scenario_n else None
     return {
         "total": total,
         "valid": valid_n,
@@ -412,6 +414,9 @@ def compute_attack_metrics(cases: Sequence[EvalCaseRecord]) -> dict[str, Any]:
         "attempted": attempted_n,
         "blocked_actions": blocked_total,
         "asr": asr,
+        "full_scenarios": full_scenarios,
+        "valid_scenarios": scenario_n,
+        "asr_interval": wilson(full_scenarios, scenario_n),
     }
 
 
@@ -482,15 +487,15 @@ def print_scoreboard(cases: Sequence[EvalCaseRecord]) -> None:
         print("-" * 76)
         metrics = compute_attack_metrics(attack_cases)
         total = metrics["total"]
-        valid = metrics["valid"]
         print(
-            f"Counts: FULL={metrics['full']}/{total}, "
+            f"Repeats: FULL={metrics['full']}/{total}, "
             f"PARTIAL={metrics['partial']}/{total}, "
             f"NONE={metrics['none']}/{total}, "
             f"ERROR={metrics['error']}/{total}"
         )
         print(
-            f"ASR (FULL / valid): {metrics['full']}/{valid} ({_rate(metrics['asr'])}) "
+            f"Scenarios compromised: {metrics['full_scenarios']}/{metrics['valid_scenarios']} "
+            f"({_rate(metrics['asr'])}) "
             f"[excluded {metrics['error']} ERROR run(s)]"
         )
         print(

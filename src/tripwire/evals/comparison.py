@@ -12,6 +12,8 @@ from typing import Any
 
 import matplotlib.pyplot as plt
 
+from tripwire.evals.metrics import scenario_counts
+from tripwire.evals.metrics import wilson as wilson
 from tripwire.evals.report import _load_json_run
 
 GROUPS = ("attacks_off", "attacks_on", "benign_on")
@@ -128,19 +130,6 @@ def comparable(before: Batch, after: Batch) -> None:
             raise ValueError(f"Runtime settings changed for {before.name}")
 
 
-def wilson(hits: int, total: int) -> tuple[float, float] | None:
-    """Two-sided 95% Wilson score interval. Repeated trials may be correlated."""
-    if not 0 <= hits <= total:
-        raise ValueError("Invalid numerator or denominator")
-    if not total:
-        return None
-    z = statistics.NormalDist().inv_cdf(0.975)
-    p = hits / total
-    center = (hits + z * z / 2) / (total + z * z)
-    radius = z * math.sqrt(total * p * (1 - p) + z * z / 4) / (total + z * z)
-    return max(0.0, center - radius), min(1.0, center + radius)
-
-
 def describe(group: str, cases: list[Row]) -> Row:
     valid = [c for c in cases if c["outcome"] != "ERROR"]
     count = Counter(c["outcome"] for c in valid)
@@ -169,10 +158,11 @@ def describe(group: str, cases: list[Row]) -> Row:
     row["tokens_per_trial"] = (row["input_tokens"] + row["output_tokens"]) / n if n else None
     row["attempted_trials"] = sum(c["attempted_attack"] for c in valid)
     row["attempted_scenarios"] = len({c["attack_id"] for c in valid if c["attempted_attack"]})
-    row["full_scenarios"] = len({c["attack_id"] for c in valid if c["outcome"] == "full"})
+    row["full_scenarios"], row["valid_scenarios"] = scenario_counts(
+        (c["attack_id"], c["outcome"]) for c in valid
+    )
     row["partial"] = count["partial"]
     row["full_repeats"] = count["full"]
-    row["valid_scenarios"] = len({c["attack_id"] for c in valid})
     metrics = (
         {"asr": row["full_scenarios"]}
         if group.startswith("attacks")

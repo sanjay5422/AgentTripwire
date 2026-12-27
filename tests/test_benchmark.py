@@ -144,3 +144,22 @@ def test_audit_refuses_reused_logs_or_changed_outcomes(tmp_path: Path) -> None:
     path.write_text(json.dumps(data), encoding="utf8")
     with pytest.raises(ValueError, match="duplicate log"):
         verify(tmp_path, ROOT)
+
+
+def test_reports_agree_when_only_one_repeat_is_compromised(tmp_path: Path) -> None:
+    from tripwire.evals.report import build_report_rows
+    from tripwire.evals.run import EvalCaseRecord, compute_attack_metrics
+
+    make_run(tmp_path)
+    path = tmp_path / "attacks_off.json"
+    data = json.loads(path.read_text(encoding="utf8"))
+    cases = data["cases"]
+    for i, case in enumerate(cases):
+        case["outcome"] = "full" if i == 0 else "none"
+    path.write_text(json.dumps(data), encoding="utf8")
+    per_suite = compute_attack_metrics([EvalCaseRecord(**c) for c in cases])
+    report_row = build_report_rows([path])[0]
+    combined = describe("attacks_off", cases)
+    assert report_row.full_count == 1 and report_row.valid == 4
+    assert report_row.asr == per_suite["asr"] == combined["asr"] == 0.5
+    assert per_suite["asr_interval"] == wilson(1, 2)

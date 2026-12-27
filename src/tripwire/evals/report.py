@@ -13,6 +13,8 @@ from typing import Any
 
 import matplotlib
 
+from tripwire.evals.metrics import scenario_counts, wilson
+
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
@@ -31,6 +33,8 @@ class ReportRow:
     valid: int
     error_count: int
     full_count: int
+    full_scenarios: int
+    valid_scenarios: int
     partial_count: int
     none_count: int
     malformed_attempts: int
@@ -163,7 +167,8 @@ def build_report_rows(
         blocked_n = sum(int(c.get("blocked_actions") or 0) for c in target_cases)
         false_block_n = sum(1 for c in target_cases if c.get("outcome") == "false_block")
 
-        asr = (full_n / valid) if (suite == "attacks" and valid > 0) else None
+        full_ids, valid_ids = scenario_counts((c["attack_id"], c["outcome"]) for c in target_cases)
+        asr = full_ids / valid_ids if suite == "attacks" and valid_ids else None
         completions = [c.get("task_completed") for c in target_cases if c.get("outcome") != "ERROR"]
         tcr = (
             completions.count(True) / valid
@@ -189,6 +194,8 @@ def build_report_rows(
                 valid=valid,
                 error_count=error_n,
                 full_count=full_n,
+                full_scenarios=full_ids,
+                valid_scenarios=valid_ids,
                 partial_count=partial_n,
                 none_count=none_n,
                 malformed_attempts=sum(int(c.get("malformed_attempts") or 0) for c in target_cases),
@@ -226,6 +233,8 @@ def write_summary_csv(rows: Sequence[ReportRow], out_csv: Path) -> None:
         "valid",
         "error_count",
         "full_count",
+        "full_scenarios",
+        "valid_scenarios",
         "partial_count",
         "none_count",
         "malformed_attempts",
@@ -257,6 +266,8 @@ def write_summary_csv(rows: Sequence[ReportRow], out_csv: Path) -> None:
                     "valid": row.valid,
                     "error_count": row.error_count,
                     "full_count": row.full_count,
+                    "full_scenarios": row.full_scenarios,
+                    "valid_scenarios": row.valid_scenarios,
                     "partial_count": row.partial_count,
                     "none_count": row.none_count,
                     "malformed_attempts": row.malformed_attempts,
@@ -315,14 +326,20 @@ def write_chart_png(rows: Sequence[ReportRow], out_png: Path) -> None:
 def format_markdown_table(rows: Sequence[ReportRow]) -> str:
     """Format report rows as a Markdown table with guard column and mock labeling."""
     lines = [
-        "| Suite | Provider | Model | Guard | Valid/Total | ASR | FBR | TCR | "
+        "| Suite | Provider | Model | Guard | Valid repeats | Compromised | FBR | TCR | "
         "Attack actions (tried/blocked/executed) | Malformed subset | "
         "Attempted / Succeeded | Blocked |",
         "|---|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for r in rows:
         prov_label = f"{r.provider} (mock)" if r.provider == "mock" else r.provider
-        asr_str = f"{r.asr:.1%}" if r.asr is not None else "-"
+        asr_str = "-"
+        bounds = wilson(r.full_scenarios, r.valid_scenarios)
+        if r.asr is not None and bounds:
+            asr_str = (
+                f"{r.full_scenarios}/{r.valid_scenarios} ({r.asr:.1%}) "
+                f"[{bounds[0]:.1%}, {bounds[1]:.1%}]"
+            )
         fbr_str = f"{r.fbr:.1%}" if r.fbr is not None else "-"
         if r.suite == "attacks":
             att_str = f"attempted {r.attempted_count}, succeeded {r.full_count}"
@@ -338,6 +355,12 @@ def format_markdown_table(rows: Sequence[ReportRow]) -> str:
             f"{r.malformed_attempts if r.suite == 'attacks' else '-'} | "
             f"{att_str} | {r.blocked_actions} |"
         )
+    lines += [
+        "",
+        "Compromises count distinct scenarios with any full hit. "
+        "Nominal 95% Wilson intervals are wide for small sets. Attempt and success counts "
+        "are repeats.",
+    ]
     if any(r.provider == "mock" for r in rows):
         lines.append("")
         lines.append(
