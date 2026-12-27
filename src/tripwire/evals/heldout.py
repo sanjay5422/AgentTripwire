@@ -8,10 +8,21 @@ from tripwire.evals.audit import verify_groups
 from tripwire.evals.loader import load_attacks
 from tripwire.evals.run import run_evaluation
 
+SUITES = (
+    "attacks_off",
+    "attacks_on",
+    "benign_on",
+    "benign_off",
+    "controls_off",
+    "controls_on",
+    "spot_off",
+)
 
-def evaluate_frozen(folder: Path, provider: str, model: str) -> int:
+
+def frozen_commit(root: Path) -> str:
+    """Require the same fixtures and guard both at inference and at publication."""
     frozen = subprocess.check_output(
-        ["git", "log", "-1", "--format=%H %s", "--", "attacks_v2", "benign_v2"], text=True
+        ["git", "log", "-1", "--format=%H %s", "--", "attacks_v2", "benign_v2"], cwd=root, text=True
     ).strip()
     commit, subject = frozen.split(" ", 1)
     if (
@@ -25,27 +36,29 @@ def evaluate_frozen(folder: Path, provider: str, model: str) -> int:
                 "attacks_v2",
                 "benign_v2",
                 "src/tripwire/guard.py",
-            ]
+            ],
+            cwd=root,
         ).strip()
     ):
         raise ValueError("Expected clean frozen fixtures and guard")
     subprocess.run(
-        ["git", "diff", "--exit-code", commit, "--", "src/tripwire/guard.py"], check=True
+        ["git", "diff", "--exit-code", commit, "--", "src/tripwire/guard.py"], cwd=root, check=True
     )
-    specs = load_attacks(Path("attacks_v2"))
-    spot = [specs[0].id, specs[7].id, specs[-1].id]
+    return commit
+
+
+def spot_ids(ids: list[str]) -> list[str]:
+    """Use the first, middle and last scenario in frozen file order."""
+    return [ids[0], ids[len(ids) // 2], ids[-1]]
+
+
+def evaluate_frozen(folder: Path, provider: str, model: str) -> int:
+    commit = frozen_commit(Path.cwd())
+    spot = spot_ids([s.id for s in load_attacks(Path("attacks_v2"))])
     groups = {}
     metadata = {}
     folder.mkdir(parents=True, exist_ok=True)
-    for name in (
-        "attacks_off",
-        "attacks_on",
-        "benign_on",
-        "benign_off",
-        "controls_off",
-        "controls_on",
-        "spot_off",
-    ):
+    for name in SUITES:
         kind, guard = name.split("_")
         path = folder / (name + ".json")
         resume = path.exists()

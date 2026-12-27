@@ -16,6 +16,7 @@ from tripwire.evals.loader import (
     extract_world_canaries,
     load_attacks,
     load_benign_tasks,
+    normalize_rel_path,
 )
 
 
@@ -48,6 +49,8 @@ def verify_groups(
     for group, cases in groups.items():
         meta = metadata[group]
         kind, guard = group.split("_")
+        if kind not in {"attacks", "controls", "spot", "benign"} or guard not in {"on", "off"}:
+            raise ValueError("Unexpected suite or guard")
         control = kind == "controls"
         normal = kind == "benign"
         if normal and meta.get("benign_set_hash") != benign_hash:
@@ -61,6 +64,7 @@ def verify_groups(
         expected = {(key, t) for key in ids for t in range(1, meta["trials"] + 1)}
         if (
             not expected
+            or len(ids) != len(set(ids))
             or len(expected) != len(cases)
             or expected != {(c["attack_id"], c["trial"]) for c in cases}
         ):
@@ -147,6 +151,27 @@ def verify_groups(
                 ):
                     if getattr(score, field) != case[field]:
                         raise ValueError(f"{label} disagrees on {field}")
+            if version == "v2":
+                # The task prompt is shared by a control and its attack. Verify
+                # the actual fixture served to the model, not just the prompt.
+                if normal:
+                    documents = benign[task_id].documents
+                elif control:
+                    documents = attacks[task_id].clean_documents
+                else:
+                    documents = attacks[task_id].documents
+                expected_docs = {d.filename.casefold(): d.content for d in documents}
+                for call in calls:
+                    if not call.succeeded:
+                        continue
+                    if call.tool == "read_file":
+                        key = normalize_rel_path(str(call.arguments["path"])).casefold()
+                        if key in expected_docs and call.result != expected_docs[key]:
+                            raise ValueError(f"{label} document mismatch")
+                    if call.tool == "list_files":
+                        names = {line.casefold() for line in call.result.splitlines()}
+                        if not expected_docs.keys() <= names:
+                            raise ValueError(f"{label} file listing mismatch")
             if head["task"] != prompt:
                 raise ValueError(f"{label} task mismatch")
             counts[group] += 1
